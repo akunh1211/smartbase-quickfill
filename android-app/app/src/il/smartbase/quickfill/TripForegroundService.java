@@ -55,6 +55,12 @@ public class TripForegroundService extends Service implements LocationListener {
     private static final long TICK_INTERVAL_MS = 15000L;
     private static final long SIGN_POLL_INTERVAL_MS = 15000L;
     private static final long SIGN_WATCH_MAX_MS = 2L * 60L * 60L * 1000L;
+    private static final float MAX_ACCURACY_METERS = 20f;
+    private static final float MIN_STATIONARY_METERS = 12f;
+    private static final float LOW_SPEED_THRESHOLD_MPS = 0.5f;
+    private static final int LOW_SPEED_STANDSTILL_FIXES = 3;
+    private static final float MAX_SEGMENT_METERS = 1500f;
+    private static final double MAX_SPEED_MPS = 55.0;
     private static final String DEFAULT_MISSIONS_API = "https://smartbase.digital.idf.il/workcard/api/mission/getMissionsByUser";
 
     private static volatile boolean active = false;
@@ -70,6 +76,11 @@ public class TripForegroundService extends Service implements LocationListener {
     private static volatile String ticketId = "";
     private static volatile Location lastValidLoc = null;
     private static volatile Location stationaryAnchorLoc = null;
+    private static volatile int lowSpeedStreak = 0;
+    private static volatile int fixesReceived = 0;
+    private static volatile int fixesRejectedAccuracy = 0;
+    private static volatile int fixesRejectedStationary = 0;
+    private static volatile double metersAdded = 0.0;
 
     // Native background signature watcher (RAM-only, works even when screen is locked)
     private static volatile boolean signWatchActive = false;
@@ -166,6 +177,10 @@ public class TripForegroundService extends Service implements LocationListener {
             obj.put("plate", plate != null ? plate : "");
             obj.put("ticketUrl", ticketUrl != null ? ticketUrl : "");
             obj.put("ticketId", ticketId != null ? ticketId : "");
+            obj.put("fixesReceived", fixesReceived);
+            obj.put("fixesRejectedAccuracy", fixesRejectedAccuracy);
+            obj.put("fixesRejectedStationary", fixesRejectedStationary);
+            obj.put("metersAdded", Math.round(metersAdded * 10.0) / 10.0);
         } catch (Exception ignored) {
         }
         return obj.toString();
@@ -382,6 +397,11 @@ public class TripForegroundService extends Service implements LocationListener {
         idleAlertShown = false;
         lastValidLoc = null;
         stationaryAnchorLoc = null;
+        lowSpeedStreak = 0;
+        fixesReceived = 0;
+        fixesRejectedAccuracy = 0;
+        fixesRejectedStationary = 0;
+        metersAdded = 0.0;
         active = true;
 
         ensureNotificationChannels(this);
@@ -483,12 +503,6 @@ public class TripForegroundService extends Service implements LocationListener {
         try {
             if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
                 locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 5000L, 8f, this, Looper.getMainLooper());
-            }
-        } catch (SecurityException | IllegalArgumentException ignored) {
-        }
-        try {
-            if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
-                locationManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 10000L, 15f, this, Looper.getMainLooper());
             }
         } catch (SecurityException | IllegalArgumentException ignored) {
         }
@@ -778,7 +792,20 @@ public class TripForegroundService extends Service implements LocationListener {
     @Override
     public void onLocationChanged(Location loc) {
         if (!active || loc == null) return;
-        if (loc.hasAccuracy() && loc.getAccuracy() > 35f) return;
+        fixesReceived++;
+
+        float accuracy = loc.hasAccuracy() ? Math.max(0f, loc.getAccuracy()) : 0f;
+        if (loc.hasAccuracy() && accuracy > MAX_ACCURACY_METERS) {
+            fixesRejectedAccuracy++;
+            return;
+        }
+
+        boolean hasSpeed = loc.hasSpeed() && loc.getSpeed() >= 0f;
+        if (hasSpeed && loc.getSpeed() < LOW_SPEED_THRESHOLD_MPS) {
+            lowSpeedStreak++;
+        } else {
+            lowSpeedStreak = 0;
+        }
 
         if (lastValidLoc == null) {
             lastValidLoc = loc;
@@ -786,26 +813,40 @@ public class TripForegroundService extends Service implements LocationListener {
             return;
         }
 
-        float dist = lastValidLoc.distanceTo(loc);
+        if (lowSpeedStreak >= LOW_SPEED_STANDSTILL_FIXES) {
+            fixesRejectedStationary++;
+            return;
+        }
+
+        float rawDist = lastValidLoc.distanceTo(loc);
         double dtSec = Math.max(1.0, (loc.getTime() - lastValidLoc.getTime()) / 1000.0);
 
         // Reject teleport spikes (>1.5 km jump or >200 km/h)
-        if (dist > 1500f || (dist / dtSec) > 55.0) {
+        if (rawDist > MAX_SEGMENT_METERS || (rawDist / dtSec) > MAX_SPEED_MPS) {
             return;
         }
 
         // Reject stationary GPS jitter
-        if (dist < 12f && !(loc.hasSpeed() && loc.getSpeed() >= 2.0f)) {
+        float stationaryFloor = Math.max(MIN_STATIONARY_METERS, accuracy);
+        if (rawDist < stationaryFloor) {
+            fixesRejectedStationary++;
+            return;
+        }
+
+        float dist = Math.max(0f, rawDist - accuracy);
+        if (dist <= 0f) {
+            fixesRejectedStationary++;
             return;
         }
 
         totalMeters += dist;
+        metersAdded += dist;
         lastValidLoc = loc;
 
         if (stationaryAnchorLoc == null) {
             stationaryAnchorLoc = loc;
         }
-        if (stationaryAnchorLoc.distanceTo(loc) >= 60f || (loc.hasSpeed() && loc.getSpeed() >= 2.5f)) {
+        if (stationaryAnchorLoc.distanceTo(loc) >= 60f || (hasSpeed && loc.getSpeed() >= 2.5f)) {
             stationaryAnchorLoc = loc;
             lastMoveMs = System.currentTimeMillis();
             if (idleAlertShown) {

@@ -3991,6 +3991,13 @@
   let browserGeoWatchId = null;
   let browserIdleTimer = null;
 
+  const TRIP_MAX_ACCURACY_METERS = 20;
+  const TRIP_MIN_STATIONARY_METERS = 12;
+  const TRIP_LOW_SPEED_THRESHOLD_MPS = 0.5;
+  const TRIP_LOW_SPEED_STANDSTILL_FIXES = 3;
+  const TRIP_MAX_SEGMENT_METERS = 1500;
+  const TRIP_MAX_SPEED_MPS = 55;
+
   function haversineMeters(lat1, lon1, lat2, lon2) {
     const R = 6371000;
     const toRad = d => (d * Math.PI) / 180;
@@ -3998,6 +4005,76 @@
     const dLon = toRad(lon2 - lon1);
     const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
     return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  }
+
+  function processTripLocationFix(bt, fix) {
+    if (!bt || !bt.active || !fix) return 0;
+    const lat = Number(fix.latitude);
+    const lng = Number(fix.longitude);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return 0;
+
+    bt.fixesReceived = Number(bt.fixesReceived || 0) + 1;
+
+    const hasAccuracy = typeof fix.accuracy === 'number' && Number.isFinite(fix.accuracy) && fix.accuracy >= 0;
+    const accuracy = hasAccuracy ? fix.accuracy : 0;
+    if (hasAccuracy && accuracy > TRIP_MAX_ACCURACY_METERS) {
+      bt.fixesRejectedAccuracy = Number(bt.fixesRejectedAccuracy || 0) + 1;
+      return 0;
+    }
+
+    const hasSpeed = typeof fix.speed === 'number' && Number.isFinite(fix.speed) && fix.speed >= 0;
+    if (hasSpeed && fix.speed < TRIP_LOW_SPEED_THRESHOLD_MPS) {
+      bt.lowSpeedStreak = Number(bt.lowSpeedStreak || 0) + 1;
+    } else {
+      bt.lowSpeedStreak = 0;
+    }
+
+    const fixTimeMs = (typeof fix.timestamp === 'number' && Number.isFinite(fix.timestamp) && fix.timestamp > 0)
+      ? fix.timestamp
+      : Date.now();
+
+    if (bt.lastLat == null || bt.lastLng == null) {
+      bt.lastLat = lat;
+      bt.lastLng = lng;
+      bt.lastFixTimeMs = fixTimeMs;
+      return 0;
+    }
+
+    if (bt.lowSpeedStreak >= TRIP_LOW_SPEED_STANDSTILL_FIXES) {
+      bt.fixesRejectedStationary = Number(bt.fixesRejectedStationary || 0) + 1;
+      return 0;
+    }
+
+    const rawDist = haversineMeters(bt.lastLat, bt.lastLng, lat, lng);
+    const hasPrevTime = typeof bt.lastFixTimeMs === 'number' && Number.isFinite(bt.lastFixTimeMs) && bt.lastFixTimeMs > 0;
+    const dtSec = hasPrevTime ? Math.max(1, (fixTimeMs - bt.lastFixTimeMs) / 1000) : null;
+
+    if (rawDist > TRIP_MAX_SEGMENT_METERS || (dtSec !== null && (rawDist / dtSec) > TRIP_MAX_SPEED_MPS)) {
+      return 0;
+    }
+
+    const stationaryFloor = Math.max(TRIP_MIN_STATIONARY_METERS, accuracy);
+    if (rawDist < stationaryFloor) {
+      bt.fixesRejectedStationary = Number(bt.fixesRejectedStationary || 0) + 1;
+      return 0;
+    }
+
+    const dist = Math.max(0, rawDist - accuracy);
+    if (dist <= 0) {
+      bt.fixesRejectedStationary = Number(bt.fixesRejectedStationary || 0) + 1;
+      return 0;
+    }
+
+    bt.totalMeters = Number(bt.totalMeters || 0) + dist;
+    bt.metersAdded = Number(bt.metersAdded || 0) + dist;
+    bt.lastLat = lat;
+    bt.lastLng = lng;
+    bt.lastFixTimeMs = fixTimeMs;
+    if (dist >= 50 || (hasSpeed && fix.speed >= 2.5)) {
+      bt.lastMoveMs = Date.now();
+      bt.idleAlertShown = false;
+    }
+    return dist;
   }
 
   function loadBrowserTrip() {
@@ -4060,7 +4137,11 @@
       route: bt.route || '',
       plate: bt.plate || '',
       ticketUrl: bt.ticketUrl || '',
-      ticketId: bt.ticketId || ''
+      ticketId: bt.ticketId || '',
+      fixesReceived: Number(bt.fixesReceived || 0),
+      fixesRejectedAccuracy: Number(bt.fixesRejectedAccuracy || 0),
+      fixesRejectedStationary: Number(bt.fixesRejectedStationary || 0),
+      metersAdded: Math.round(Number(bt.metersAdded || 0) * 10) / 10
     };
   }
 
@@ -4070,23 +4151,15 @@
         browserGeoWatchId = navigator.geolocation.watchPosition(pos => {
           const bt = loadBrowserTrip();
           if (!bt.active) return;
-          const c = pos.coords;
-          if (c.accuracy && c.accuracy > 35) return;
-          if (bt.lastLat == null) {
-            bt.lastLat = c.latitude;
-            bt.lastLng = c.longitude;
-            saveBrowserTrip(bt);
-            return;
-          }
-          const d = haversineMeters(bt.lastLat, bt.lastLng, c.latitude, c.longitude);
-          if (d > 1500 || d < 12) return;
-          bt.totalMeters = (bt.totalMeters || 0) + d;
-          bt.lastLat = c.latitude;
-          bt.lastLng = c.longitude;
-          if (d >= 50) {
-            bt.lastMoveMs = Date.now();
-            bt.idleAlertShown = false;
-          }
+          const c = pos && pos.coords ? pos.coords : null;
+          if (!c) return;
+          processTripLocationFix(bt, {
+            latitude: c.latitude,
+            longitude: c.longitude,
+            accuracy: c.accuracy,
+            speed: c.speed,
+            timestamp: pos.timestamp || Date.now()
+          });
           saveBrowserTrip(bt);
         }, () => {}, { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 });
       } catch (_) {}
@@ -4130,6 +4203,12 @@
         ticketId: payload.ticketId,
         lastLat: null,
         lastLng: null,
+        lastFixTimeMs: null,
+        lowSpeedStreak: 0,
+        fixesReceived: 0,
+        fixesRejectedAccuracy: 0,
+        fixesRejectedStationary: 0,
+        metersAdded: 0,
         idleAlertShown: false,
         snoozeUntilMs: 0
       });
