@@ -818,23 +818,17 @@ public class TripForegroundService extends Service implements LocationListener {
             return;
         }
 
-        float rawDist = lastValidLoc.distanceTo(loc);
+        float dist = lastValidLoc.distanceTo(loc);
         double dtSec = Math.max(1.0, (loc.getTime() - lastValidLoc.getTime()) / 1000.0);
 
         // Reject teleport spikes (>1.5 km jump or >200 km/h)
-        if (rawDist > MAX_SEGMENT_METERS || (rawDist / dtSec) > MAX_SPEED_MPS) {
+        if (dist > MAX_SEGMENT_METERS || (dist / dtSec) > MAX_SPEED_MPS) {
             return;
         }
 
         // Reject stationary GPS jitter
         float stationaryFloor = Math.max(MIN_STATIONARY_METERS, accuracy);
-        if (rawDist < stationaryFloor) {
-            fixesRejectedStationary++;
-            return;
-        }
-
-        float dist = Math.max(0f, rawDist - accuracy);
-        if (dist <= 0f) {
+        if (dist < stationaryFloor) {
             fixesRejectedStationary++;
             return;
         }

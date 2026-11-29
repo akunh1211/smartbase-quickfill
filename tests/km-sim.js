@@ -207,21 +207,7 @@ runTest('Acceptance (b): 10.0 km GPX replay totals between 9.8 and 10.2 km', () 
   assert.strictEqual(btGpx.fixesRejectedStationary, 0);
   assert(Math.abs(btGpx.metersAdded - btGpx.totalMeters) < 1e-6);
 
-  // 2b: High-precision GPS replay (1.5m accuracy radius)
-  const btHiAcc = createFreshTrip();
-  for (const p of pts) {
-    processTripLocationFix(btHiAcc, {
-      latitude: p.latitude,
-      longitude: p.longitude,
-      accuracy: 1.5,
-      speed: 20,
-      timestamp: p.timestamp
-    });
-  }
-  const kmHiAcc = btHiAcc.totalMeters / 1000;
-  assert(kmHiAcc >= 9.8 && kmHiAcc <= 10.2, `Expected 1.5m-acc replay in [9.8, 10.2] km, got ${kmHiAcc.toFixed(3)} km`);
-
-  // Informational diagnostic for typical 5m smartphone GPS accuracy under literal dist-accuracy formula
+  // 2b: Typical 5m smartphone GPS accuracy replay (no per-segment accuracy subtraction)
   const bt5m = createFreshTrip();
   for (const p of pts) {
     processTripLocationFix(bt5m, {
@@ -232,13 +218,20 @@ runTest('Acceptance (b): 10.0 km GPX replay totals between 9.8 and 10.2 km', () 
       timestamp: p.timestamp
     });
   }
+  const km5m = bt5m.totalMeters / 1000;
+  assert(km5m >= 9.8 && km5m <= 10.2, `Expected 5m-acc replay in [9.8, 10.2] km, got ${km5m.toFixed(3)} km`);
+  assert.strictEqual(bt5m.fixesReceived, 101);
+  assert.strictEqual(bt5m.fixesRejectedAccuracy, 0);
+  assert.strictEqual(bt5m.fixesRejectedStationary, 0);
+  assert(Math.abs(bt5m.metersAdded - bt5m.totalMeters) < 1e-6);
+
   console.log(
-    `   true=${(trueMeters / 1000).toFixed(3)} km | GPX(no-acc)=${kmGpx.toFixed(3)} km | acc=1.5m=${kmHiAcc.toFixed(3)} km | info acc=5m=${(bt5m.totalMeters / 1000).toFixed(3)} km`
+    `   true=${(trueMeters / 1000).toFixed(3)} km | GPX(no-acc)=${kmGpx.toFixed(3)} km | acc=5m=${km5m.toFixed(3)} km`
   );
 });
 
-// Test 3: Filtering rules & accuracy subtraction formula
-runTest('Filtering: accuracy > 20m, stationary floor max(12, acc), and max(0, dist - acc)', () => {
+// Test 3: Filtering rules (no linear accuracy subtraction)
+runTest('Filtering: accuracy > 20m, stationary floor max(12, acc), full segment dist added', () => {
   const bt = createFreshTrip();
   const t0 = bt.startTimeMs;
   const p0 = { lat: 32.0853, lng: 34.7818 };
@@ -259,10 +252,10 @@ runTest('Filtering: accuracy > 20m, stationary floor max(12, acc), and max(0, di
   assert.strictEqual(bt.fixesRejectedStationary, 1);
   assert.strictEqual(bt.totalMeters, 0);
 
-  // Fix 4: accuracy 20m (boundary accepted), moved 50m -> adds 50 - 20 = 30m
+  // Fix 4: accuracy 20m (boundary accepted), moved 50m -> adds full ~50m (no accuracy subtraction)
   const pMove = offsetLatLng(p0.lat, p0.lng, 50, 0);
   const added = processTripLocationFix(bt, { latitude: pMove.lat, longitude: pMove.lng, accuracy: 20, speed: 10, timestamp: t0 + 15000 });
-  assert(Math.abs(added - 30) < 0.2, `Expected ~30m added (50 - 20), got ${added}`);
+  assert(Math.abs(added - 50) < 0.2, `Expected ~50m added, got ${added}`);
   assert(Math.abs(bt.metersAdded - added) < 1e-6);
   assert.strictEqual(bt.fixesReceived, 4);
   assert.strictEqual(bt.fixesRejectedAccuracy, 1);
@@ -297,7 +290,7 @@ runTest('Plausibility guard: speed < 0.5 m/s for 3 consecutive fixes adds 0, res
   const pDrive = offsetLatLng(p0.lat, p0.lng, 80, 0);
   const addedDrive = processTripLocationFix(bt, { latitude: pDrive.lat, longitude: pDrive.lng, accuracy: 5, speed: 8.0, timestamp: t0 + 25000 });
   assert.strictEqual(bt.lowSpeedStreak, 0);
-  assert(Math.abs(addedDrive - 75) < 0.3, `Expected ~75m (80 - 5), got ${addedDrive}`);
+  assert(Math.abs(addedDrive - 80) < 0.3, `Expected ~80m, got ${addedDrive}`);
 });
 
 // Test 5: Teleport spike rejection & legacy localStorage backward compatibility
@@ -312,7 +305,7 @@ runTest('Teleport spike rejection and legacy localStorage state compatibility', 
     lastLng: 34.7818
   };
 
-  // Normal 100m move with 5m accuracy -> adds ~95m without NaN
+  // Normal 100m move with 5m accuracy -> adds ~100m without NaN
   const p1 = offsetLatLng(legacyBt.lastLat, legacyBt.lastLng, 100, 0);
   const added = processTripLocationFix(legacyBt, {
     latitude: p1.lat,
@@ -321,7 +314,7 @@ runTest('Teleport spike rejection and legacy localStorage state compatibility', 
     speed: 15,
     timestamp: legacyBt.startTimeMs + 5000
   });
-  assert(Number.isFinite(added) && Math.abs(added - 95) < 0.3);
+  assert(Number.isFinite(added) && Math.abs(added - 100) < 0.3);
   assert(Math.abs(legacyBt.totalMeters - (500 + added)) < 1e-6);
   assert.strictEqual(legacyBt.fixesReceived, 1);
 
@@ -357,7 +350,7 @@ runTest('Java parity: TripForegroundService.java uses GPS-only and identical fil
   assert(javaSrc.includes('MIN_STATIONARY_METERS = 12f'), 'Java MIN_STATIONARY_METERS must be 12f');
   assert(javaSrc.includes('LOW_SPEED_THRESHOLD_MPS = 0.5f'), 'Java LOW_SPEED_THRESHOLD_MPS must be 0.5f');
   assert(javaSrc.includes('LOW_SPEED_STANDSTILL_FIXES = 3'), 'Java LOW_SPEED_STANDSTILL_FIXES must be 3');
-  assert(javaSrc.includes('Math.max(0f, rawDist - accuracy)'), 'Java must subtract accuracy and floor at 0');
+  assert(!/-\s*accuracy\b/.test(javaSrc), 'Java must not linearly subtract accuracy from segment distance');
   assert(javaSrc.includes('Math.max(MIN_STATIONARY_METERS, accuracy)'), 'Java stationary floor must be max(12, accuracy)');
   for (const field of ['fixesReceived', 'fixesRejectedAccuracy', 'fixesRejectedStationary', 'metersAdded']) {
     assert(javaSrc.includes(`obj.put("${field}"`), `getTripStateJson() must expose ${field}`);

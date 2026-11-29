@@ -4777,22 +4777,16 @@
       return 0;
     }
 
-    const rawDist = haversineMeters(bt.lastLat, bt.lastLng, lat, lng);
+    const dist = haversineMeters(bt.lastLat, bt.lastLng, lat, lng);
     const hasPrevTime = typeof bt.lastFixTimeMs === 'number' && Number.isFinite(bt.lastFixTimeMs) && bt.lastFixTimeMs > 0;
     const dtSec = hasPrevTime ? Math.max(1, (fixTimeMs - bt.lastFixTimeMs) / 1000) : null;
 
-    if (rawDist > TRIP_MAX_SEGMENT_METERS || (dtSec !== null && (rawDist / dtSec) > TRIP_MAX_SPEED_MPS)) {
+    if (dist > TRIP_MAX_SEGMENT_METERS || (dtSec !== null && (dist / dtSec) > TRIP_MAX_SPEED_MPS)) {
       return 0;
     }
 
     const stationaryFloor = Math.max(TRIP_MIN_STATIONARY_METERS, accuracy);
-    if (rawDist < stationaryFloor) {
-      bt.fixesRejectedStationary = Number(bt.fixesRejectedStationary || 0) + 1;
-      return 0;
-    }
-
-    const dist = Math.max(0, rawDist - accuracy);
-    if (dist <= 0) {
+    if (dist < stationaryFloor) {
       bt.fixesRejectedStationary = Number(bt.fixesRejectedStationary || 0) + 1;
       return 0;
     }
