@@ -6,6 +6,7 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -21,6 +22,8 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 
+import org.json.JSONObject;
+
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
@@ -30,17 +33,26 @@ import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 
 public class MainActivity extends Activity {
 
     private static final String START_URL = "https://smartbase.digital.idf.il/#/home/requests";
+    private static final String SIMULATOR_URL = "file:///android_asset/simulator.html";
     private static final String OTA_SCRIPT_URL = "https://raw.githubusercontent.com/akunh1211/smartbase-quickfill/main/smartbase-quickfill.user.js";
     private static final String PREFS_NAME = "sb_quickfill_prefs";
     private static final String OTA_FILE_NAME = "quickfill_latest.js";
+    private static final int REQ_TRIP_PERMS = 1001;
 
     private FrameLayout root;
     private WebView webView;
     private WebView popupWebView;
+    private String pendingTripStartJson = null;
+    private String cachedUserAgent = "";
+    private boolean hasPendingQuickClose = false;
+    private int pendingQuickCloseOdo = 0;
+    private String pendingQuickCloseUrl = "";
 
     public class AndroidStorageBridge {
         private final Context context;
@@ -70,6 +82,157 @@ public class MainActivity extends Activity {
         }
     }
 
+    public class AndroidTripBridge {
+        @JavascriptInterface
+        public boolean isAndroidApp() {
+            return true;
+        }
+
+        @JavascriptInterface
+        public void startTrip(String json) {
+            runOnUiThread(() -> {
+                if ((!hasLocationPermission() || !hasNotificationPermission()) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    pendingTripStartJson = json;
+                    requestTripPermissionsInternal();
+                    return;
+                }
+                launchTripServiceFromJson(json);
+            });
+        }
+
+        @JavascriptInterface
+        public void stopTrip() {
+            Intent i = new Intent(MainActivity.this, TripForegroundService.class);
+            i.setAction(TripForegroundService.ACTION_STOP_TRIP);
+            startService(i);
+        }
+
+        @JavascriptInterface
+        public String getTripState() {
+            return TripForegroundService.getTripStateJson();
+        }
+
+        @JavascriptInterface
+        public void startSignWatch(String json) {
+            try {
+                CookieManager.getInstance().flush();
+            } catch (Exception ignored) {
+            }
+            String ticketId = "";
+            String plate = "";
+            String route = "";
+            int startOdo = 0;
+            String ticketUrl = "";
+            String apiUrl = "";
+            String authHeader = "";
+            String requestBody = "{}";
+            try {
+                if (json != null && !json.isEmpty()) {
+                    JSONObject obj = new JSONObject(json);
+                    ticketId = obj.optString("ticketId", "");
+                    plate = obj.optString("plate", "");
+                    route = obj.optString("route", "");
+                    startOdo = obj.optInt("startOdo", 0);
+                    ticketUrl = obj.optString("ticketUrl", "");
+                    apiUrl = obj.optString("apiUrl", "");
+                    authHeader = obj.optString("authHeader", "");
+                    requestBody = obj.optString("requestBody", "{}");
+                }
+            } catch (Exception ignored) {
+            }
+
+            Intent i = new Intent(MainActivity.this, TripForegroundService.class);
+            i.setAction(TripForegroundService.ACTION_START_SIGN_WATCH);
+            i.putExtra("ticketId", ticketId);
+            i.putExtra("plate", plate);
+            i.putExtra("route", route);
+            i.putExtra("startOdo", startOdo);
+            i.putExtra("ticketUrl", ticketUrl);
+            i.putExtra("apiUrl", apiUrl);
+            i.putExtra("authHeader", authHeader);
+            i.putExtra("requestBody", requestBody);
+            i.putExtra("userAgent", cachedUserAgent != null ? cachedUserAgent : "");
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                try {
+                    startForegroundService(i);
+                } catch (Exception e) {
+                    try {
+                        startService(i);
+                    } catch (Exception ignored) {
+                    }
+                }
+            } else {
+                startService(i);
+            }
+        }
+
+        @JavascriptInterface
+        public void stopSignWatch() {
+            Intent i = new Intent(MainActivity.this, TripForegroundService.class);
+            i.setAction(TripForegroundService.ACTION_STOP_SIGN_WATCH);
+            try {
+                startService(i);
+            } catch (Exception ignored) {
+            }
+        }
+
+        @JavascriptInterface
+        public String getSignWatchState() {
+            return TripForegroundService.getSignWatchStateJson();
+        }
+
+        @JavascriptInterface
+        public void notifyAllSigned(String route, String plate, String ticketUrl) {
+            TripForegroundService.showAllSignedNotification(MainActivity.this, route, plate, ticketUrl);
+        }
+
+        @JavascriptInterface
+        public void simulateAddKm(double km) {
+            Intent i = new Intent(MainActivity.this, TripForegroundService.class);
+            i.setAction(TripForegroundService.ACTION_ADD_SIM_KM);
+            i.putExtra("km", km);
+            startService(i);
+        }
+
+        @JavascriptInterface
+        public void simulateIdleAlert() {
+            Intent i = new Intent(MainActivity.this, TripForegroundService.class);
+            i.setAction(TripForegroundService.ACTION_TRIGGER_SIM_IDLE);
+            startService(i);
+        }
+
+        @JavascriptInterface
+        public void openSimulator() {
+            runOnUiThread(() -> {
+                if (webView != null) webView.loadUrl(SIMULATOR_URL);
+            });
+        }
+
+        @JavascriptInterface
+        public void openRealSmartBase() {
+            runOnUiThread(() -> {
+                if (webView != null) webView.loadUrl(START_URL);
+            });
+        }
+
+        @JavascriptInterface
+        public void requestTripPermissions() {
+            runOnUiThread(() -> requestTripPermissionsInternal());
+        }
+
+        @JavascriptInterface
+        public String getPermissionsStatus() {
+            JSONObject obj = new JSONObject();
+            try {
+                obj.put("location", hasLocationPermission());
+                obj.put("notifications", hasNotificationPermission());
+            } catch (Exception ignored) {
+            }
+            return obj.toString();
+        }
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -94,9 +257,125 @@ public class MainActivity extends Activity {
         root.addView(webView);
         setContentView(root);
 
+        TripForegroundService.ensureNotificationChannels(this);
+        if (!hasLocationPermission() || !hasNotificationPermission()) {
+            requestTripPermissionsInternal();
+        }
+
         configureWebView();
         startOtaScriptSync();
+        handleIncomingIntent(getIntent());
         webView.loadUrl(START_URL);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleIncomingIntent(intent);
+    }
+
+    private void handleIncomingIntent(Intent intent) {
+        if (intent == null) return;
+        String action = intent.getAction();
+        if (TripForegroundService.ACTION_QUICK_CLOSE.equals(action)) {
+            int estOdo = intent.getIntExtra("estimatedOdo", 0);
+            String tUrl = intent.getStringExtra("ticketUrl");
+            hasPendingQuickClose = true;
+            pendingQuickCloseOdo = estOdo;
+            pendingQuickCloseUrl = tUrl != null ? tUrl : "";
+            dispatchPendingQuickClose();
+        } else if (intent.hasExtra("ticketUrl")) {
+            String tUrl = intent.getStringExtra("ticketUrl");
+            if (tUrl != null && !tUrl.isEmpty() && webView != null) {
+                String cur = webView.getUrl();
+                if (cur == null || !cur.equals(tUrl)) {
+                    webView.loadUrl(tUrl);
+                }
+            }
+        }
+    }
+
+    private void dispatchPendingQuickClose() {
+        if (!hasPendingQuickClose || webView == null) return;
+        String safeUrl = JSONObject.quote(pendingQuickCloseUrl != null ? pendingQuickCloseUrl : "");
+        String js = "if(typeof window.__SMARTBASE_QUICK_CLOSE__==='function'){window.__SMARTBASE_QUICK_CLOSE__("
+                + pendingQuickCloseOdo + "," + safeUrl + ");}";
+        webView.evaluateJavascript(js, value -> {
+            // Keep pending if page had not mounted handler yet; onPageFinished will clear once invoked
+        });
+    }
+
+    private boolean hasLocationPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
+        return checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                || checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean hasNotificationPermission() {
+        if (Build.VERSION.SDK_INT < 33) return true;
+        return checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void requestTripPermissionsInternal() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
+        List<String> needed = new ArrayList<>();
+        if (checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            needed.add(android.Manifest.permission.ACCESS_FINE_LOCATION);
+        }
+        if (checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            needed.add(android.Manifest.permission.ACCESS_COARSE_LOCATION);
+        }
+        if (Build.VERSION.SDK_INT >= 33 &&
+                checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            needed.add(android.Manifest.permission.POST_NOTIFICATIONS);
+        }
+        if (!needed.isEmpty()) {
+            requestPermissions(needed.toArray(new String[0]), REQ_TRIP_PERMS);
+        }
+    }
+
+    private void launchTripServiceFromJson(String json) {
+        String route = "";
+        String plate = "";
+        int startOdo = 0;
+        String ticketUrl = "";
+        String ticketId = "";
+        try {
+            if (json != null && !json.isEmpty()) {
+                JSONObject obj = new JSONObject(json);
+                route = obj.optString("route", "");
+                plate = obj.optString("plate", "");
+                startOdo = obj.optInt("startOdo", 0);
+                ticketUrl = obj.optString("ticketUrl", "");
+                ticketId = obj.optString("ticketId", "");
+            }
+        } catch (Exception ignored) {
+        }
+
+        Intent i = new Intent(MainActivity.this, TripForegroundService.class);
+        i.setAction(TripForegroundService.ACTION_START_TRIP);
+        i.putExtra("route", route);
+        i.putExtra("plate", plate);
+        i.putExtra("startOdo", startOdo);
+        i.putExtra("ticketUrl", ticketUrl);
+        i.putExtra("ticketId", ticketId);
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && hasLocationPermission()) {
+            startForegroundService(i);
+        } else {
+            startService(i);
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_TRIP_PERMS && pendingTripStartJson != null) {
+            String json = pendingTripStartJson;
+            pendingTripStartJson = null;
+            launchTripServiceFromJson(json);
+        }
     }
 
     private void configureWebView() {
@@ -104,6 +383,8 @@ public class MainActivity extends Activity {
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setDatabaseEnabled(true);
+        settings.setAllowFileAccess(true);
+        settings.setAllowFileAccessFromFileURLs(true);
         settings.setUseWideViewPort(true);
         settings.setLoadWithOverviewMode(true);
         settings.setJavaScriptCanOpenWindowsAutomatically(true);
@@ -113,7 +394,9 @@ public class MainActivity extends Activity {
         // Remove "; wv" token so SmartBase & OAuth login treat WebView identically to Chrome Android
         String ua = settings.getUserAgentString();
         if (ua != null) {
-            settings.setUserAgentString(ua.replace("; wv", ""));
+            ua = ua.replace("; wv", "");
+            settings.setUserAgentString(ua);
+            cachedUserAgent = ua;
         }
 
         CookieManager cm = CookieManager.getInstance();
@@ -121,6 +404,7 @@ public class MainActivity extends Activity {
         cm.setAcceptThirdPartyCookies(webView, true);
 
         webView.addJavascriptInterface(new AndroidStorageBridge(this), "AndroidStorage");
+        webView.addJavascriptInterface(new AndroidTripBridge(), "AndroidTrip");
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
@@ -172,7 +456,7 @@ public class MainActivity extends Activity {
                 String host = uri.getHost() != null ? uri.getHost().toLowerCase() : "";
 
                 // Keep ALL http/https pages (including IDF SSO / Azure / B2C / gov.il login redirects) inside WebView!
-                if ("http".equals(scheme) || "https".equals(scheme)) {
+                if ("http".equals(scheme) || "https".equals(scheme) || "file".equals(scheme)) {
                     if ("wa.me".equals(host) || host.endsWith("whatsapp.com")) {
                         try {
                             startActivity(new Intent(Intent.ACTION_VIEW, uri));
@@ -207,12 +491,17 @@ public class MainActivity extends Activity {
     private void injectIfSmartBase(String url) {
         if (url == null) return;
         String lower = url.toLowerCase();
-        if (!lower.contains("smartbase.digital.idf.il") && !lower.contains("smartbase")) {
+        if (!lower.contains("smartbase.digital.idf.il") && !lower.contains("smartbase") && !lower.contains("simulator.html")) {
             return;
         }
         String script = loadBestScript();
         if (script != null && !script.isEmpty()) {
-            webView.evaluateJavascript(script, null);
+            webView.evaluateJavascript(script, v -> {
+                if (hasPendingQuickClose) {
+                    dispatchPendingQuickClose();
+                    hasPendingQuickClose = false;
+                }
+            });
         }
     }
 

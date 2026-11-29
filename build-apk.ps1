@@ -31,6 +31,10 @@ New-Item -ItemType Directory -Force -Path "$BuildDir\gen", "$BuildDir\classes", 
 $ScriptContent = [System.IO.File]::ReadAllText("$Root\smartbase-quickfill.user.js", [System.Text.Encoding]::UTF8)
 [System.IO.File]::WriteAllText("$AssetsDir\quickfill.js", $ScriptContent, (New-Object System.Text.UTF8Encoding($false)))
 
+# Copy offline simulator into Android assets (UTF-8 without BOM)
+$SimContent = [System.IO.File]::ReadAllText("$Root\smartbase.html", [System.Text.Encoding]::UTF8)
+[System.IO.File]::WriteAllText("$AssetsDir\simulator.html", $SimContent, (New-Object System.Text.UTF8Encoding($false)))
+
 # Generate persistent release keystore if missing
 if (!(Test-Path $Keystore)) {
   Write-Host "Generating release keystore..."

@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         SmartBase מילוי מהיר לכרטיס עבודה
 // @namespace    https://smartbase-quickfill.local/
-// @version      3.1.1
-// @description  מילוי מהיר של כרטיסי עבודה ב-SmartBase: מנוע React Fiber ישיר לאשף רציף ומילוי אוטומטי מלא מהבית ועד החתימה.
+// @version      3.5.0
+// @description  מילוי מהיר של כרטיסי עבודה ב-SmartBase: חיפוש והשלמה אוטומטית, אישור וחתימה יציבים בשלב 3, מעקב חתימות ברקע גם במסך נעול, GPS וסגירה מהירה.
 // @author       SmartBase QuickFill
 // @downloadURL  https://raw.githubusercontent.com/akunh1211/smartbase-quickfill/main/smartbase-quickfill.user.js
 // @updateURL    https://raw.githubusercontent.com/akunh1211/smartbase-quickfill/main/smartbase-quickfill.user.js
@@ -10,6 +10,7 @@
 // @match        *://*.smartbase.digital.idf.il/*
 // @match        *://*/*smartbase*
 // @match        file:///*smartbase*.html
+// @match        file:///android_asset/simulator.html*
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @run-at       document-idle
@@ -18,7 +19,16 @@
 (function () {
   'use strict';
 
-  const SCRIPT_VERSION = '3.1.1';
+  const SCRIPT_VERSION = '3.5.0';
+
+  // Hide legacy built-in demo FAB if running on smartbase.html / simulator.html
+  function hideLegacyDemoFab() {
+    const demoFab = document.getElementById('ext-fab');
+    if (demoFab && document.getElementById('ext-drawer')) {
+      demoFab.style.display = 'none';
+    }
+  }
+  hideLegacyDemoFab();
 
   // Allow hot-upgrading if an older version was already mounted
   const existingHost = document.getElementById('sb-qf-host');
@@ -27,13 +37,10 @@
   window.__SMARTBASE_QUICKFILL_LOADED__ = true;
   window.__SMARTBASE_QUICKFILL_VERSION__ = SCRIPT_VERSION;
 
-  // Hide local demo's built-in FAB if running on smartbase.html test page
-  const demoFab = document.getElementById('ext-fab');
-  if (demoFab && document.getElementById('ext-drawer')) {
-    demoFab.style.display = 'none';
-  }
-
   const STORAGE_KEY = 'sb_quickfill_v2';
+  const SANDBOX_SESSION_KEY = 'sb_qf_sandbox_session';
+  const SIGN_WATCH_KEY = 'sb_qf_sign_watch';
+  const BROWSER_TRIP_KEY = 'sb_qf_browser_trip';
 
   const TRIP_PURPOSES = [
     'תפקיד', 'נסיעה פרטית', 'אחזקה', 'חניית לילה', 'נסיעת מבחן לרכב',
@@ -62,6 +69,34 @@
     { key: 'odometer', label: 'קילומטראז\' (שלב 3)', card: 'קילומטראז', hints: ['ק"מ', 'קילומטראז', 'קילומטר', 'odometer'] }
   ];
 
+  const BUILTIN_PLACES = [
+    // צפון ויישובי הגליל/גולן/עמקים
+    'בית הלל', 'בית הילל', 'מרחב צפון', 'פיקוד צפון', 'כרמיאל', 'כרכור', 'פרדס חנה כרכור',
+    'כרמי יוסף', 'כרם שלום', 'קריית שמונה', 'חצור הגלילית', 'חצור', 'צפת', 'ראש פינה', 'מטולה',
+    'טבריה', 'נהריה', 'עכו', 'שלומי', 'מעלות תרשיחא', 'קצרין', 'עפולה', 'נצרת', 'נוף הגליל',
+    'מגדל העמק', 'יוקנעם', 'יקנעם עילית', 'חיפה', 'קריות', 'קריית אתא', 'קריית ביאליק',
+    'קריית מוצקין', 'קריית ים', 'טירת כרמל', 'זכרון יעקב', 'בנימינה', 'חדרה', 'קיסריה', 'אור עקיבא',
+    'עין זיתים', 'עמיעד', 'מחנה עמיעד', 'מחנה פילון', 'מחנה ירדן', 'מחנה נפח', 'מחנה גיבור',
+    'מחנה שרגא', 'מחנה בירנית', 'מחנה דוד', 'מחנה עמוס', 'מחנה חורון', 'רמת הגולן', 'אליעד',
+    'צומת גולני', 'צומת מחניים', 'צומת עמיעד', 'צומת הכוח', 'כפר גלעדי', 'דפנה', 'דן', 'שאר ישוב',
+    // מרכז והשרון
+    'תל אביב', 'יפו', 'רמת גן', 'גבעתיים', 'בני ברק', 'פתח תקווה', 'ראשון לציון', 'חולון', 'בת ים',
+    'הרצליה', 'רעננה', 'כפר סבא', 'הוד השרון', 'רמת השרון', 'נתניה', 'כפר יונה', 'אבן יהודה',
+    'ראש העין', 'אלעד', 'שדרות', 'יהוד', 'אור יהודה', 'קריית אונו', 'לוד', 'רמלה', 'מודיעין',
+    'שוהם', 'רחובות', 'נס ציונה', 'יבנה', 'גדרה', 'אשדוד', 'אשקלון', 'קריית גת', 'קריית מלאכי',
+    'תל השומר', 'צריפין', 'מחנה צריפין', 'גלילות', 'מחנה גלילות', 'קריה', 'מחנה רבין',
+    'פלמחים', 'תל נוף', 'חצור בסיס', 'מחנה סירקין', 'בית דגן', 'בה"ד 10', 'בה"ד 11', 'בה"ד 20',
+    'מחנה נחשונים', 'נחשונים', 'מחנה עופר', 'עטרות', 'אריאל', 'בית אל', 'מעלה אדומים',
+    // ירושלים והשפלה
+    'ירושלים', 'בית שמש', 'מבשרת ציון', 'מודיעין עילית', 'לכיש', 'בית גוברין', 'חברון', 'קריית ארבע',
+    // דרום ונגב
+    'באר שבע', 'עומר', 'להבים', 'מיתר', 'דימונה', 'ערד', 'ירוחם', 'מצפה רמון', 'אופקים', 'נתיבות',
+    'שדרות', 'זיקים', 'יד מרדכי', 'רעים', 'בארי', 'נחל עוז', 'כפר עזה', 'אורים', 'גדוד הבשור',
+    'אוגדת עזה', 'מחנה רעים', 'עיר הבה"דים', 'קריית ההדרכה', 'צאלים', 'שיזפון', 'בה"ד 1', 'רמון',
+    'עובדה', 'נבטים', 'חצרים', 'שדה בוקר', 'יטבתה', 'אילת', 'קציעות', 'ניצנה', 'ניר עם', 'נירים',
+    'משמר הנגב', 'גבולות', 'שבטה', 'מחנה נתן', 'מחנה יפתח', 'מחנה תמנע', 'עין יהב', 'סדום'
+  ];
+
   // ---------------------------------------------------------------------------
   // 1. Local Storage & Clipboard
   // ---------------------------------------------------------------------------
@@ -70,6 +105,11 @@
       myId: '',
       theme: 'dark',
       purposeCounts: { 'תפקיד': 1 },
+      recentPurposes: [{ value: 'תפקיד', ts: Date.now() }],
+      recentVehicles: [],
+      recentPlaces: [],
+      recentPeople: [],
+      cachedStations: [],
       lastOdometers: {},
       pendingNameLookup: {},
       customSelectors: {},
@@ -147,18 +187,39 @@
       const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
       const def = getDefaultData();
       if (!parsed || typeof parsed !== 'object') return def;
+      const legacyCounts = parsed.purposeCounts && typeof parsed.purposeCounts === 'object' ? parsed.purposeCounts : def.purposeCounts;
+      const migratedPurposes = Array.isArray(parsed.recentPurposes)
+        ? parsed.recentPurposes.filter(x => x && TRIP_PURPOSES.includes(x.value))
+        : Object.keys(legacyCounts)
+            .filter(p => TRIP_PURPOSES.includes(p))
+            .sort((a, b) => Number(legacyCounts[b] || 0) - Number(legacyCounts[a] || 0))
+            .map((value, i) => ({ value, ts: Date.now() - i * 1000 }));
+      const recentVehicles = Array.isArray(parsed.recentVehicles) ? parsed.recentVehicles : [];
+      const vehicles = Array.isArray(parsed.vehicles) ? parsed.vehicles.slice() : [];
+      for (const rv of recentVehicles) {
+        const p = String(rv && rv.plate || '').trim();
+        if (p.length >= 4 && !vehicles.some(v => String(v.plate || '').trim() === p)) {
+          vehicles.push({ name: String(rv.name || '').trim() || 'רכב', plate: p });
+        }
+      }
       return {
         myId: typeof parsed.myId === 'string' ? parsed.myId.replace(/\D/g, '').slice(0, 9) : '',
         theme: parsed.theme === 'light' ? 'light' : 'dark',
-        purposeCounts: parsed.purposeCounts && typeof parsed.purposeCounts === 'object' ? parsed.purposeCounts : def.purposeCounts,
+        purposeCounts: legacyCounts,
+        recentPurposes: migratedPurposes.length ? migratedPurposes : def.recentPurposes,
+        recentVehicles,
+        recentPlaces: Array.isArray(parsed.recentPlaces) ? parsed.recentPlaces : [],
+        recentPeople: Array.isArray(parsed.recentPeople) ? parsed.recentPeople : [],
+        cachedStations: Array.isArray(parsed.cachedStations) ? parsed.cachedStations : [],
         lastOdometers: parsed.lastOdometers && typeof parsed.lastOdometers === 'object' ? parsed.lastOdometers : {},
         pendingNameLookup: parsed.pendingNameLookup && typeof parsed.pendingNameLookup === 'object' ? parsed.pendingNameLookup : {},
         customSelectors: parsed.customSelectors && typeof parsed.customSelectors === 'object' ? parsed.customSelectors : {},
         routes: Array.isArray(parsed.routes) ? parsed.routes : def.routes,
-        vehicles: Array.isArray(parsed.vehicles) ? parsed.vehicles : [],
+        vehicles,
         people: Array.isArray(parsed.people) ? parsed.people : [],
         signature: Array.isArray(parsed.signature) ? parsed.signature : [],
-        autoSaveSign: parsed.autoSaveSign !== false
+        autoSaveSign: parsed.autoSaveSign !== false,
+        autoOpenTicketAfterSave: parsed.autoOpenTicketAfterSave !== false
       };
     } catch (_) {
       return getDefaultData();
@@ -176,6 +237,337 @@
   }
 
   // ---------------------------------------------------------------------------
+  // 1B. Safe Sandbox Mode (Session-only) & Passive Phone Network Observer
+  // ---------------------------------------------------------------------------
+  function isSandboxMode() {
+    try {
+      return sessionStorage.getItem(SANDBOX_SESSION_KEY) === '1';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function setSandboxMode(enabled) {
+    try {
+      if (enabled) sessionStorage.setItem(SANDBOX_SESSION_KEY, '1');
+      else sessionStorage.removeItem(SANDBOX_SESSION_KEY);
+    } catch (_) {}
+    if (typeof syncSandboxBanner === 'function') syncSandboxBanner();
+  }
+
+  function normalizeIlPhone(raw) {
+    const digits = String(raw || '').replace(/\D/g, '');
+    if (!digits) return '';
+    if (digits.startsWith('972') && digits.length >= 11 && digits.length <= 12) {
+      return '0' + digits.slice(3);
+    }
+    if (digits.startsWith('05') && digits.length === 10) return digits;
+    if (digits.startsWith('5') && digits.length === 9) return '0' + digits;
+    return '';
+  }
+
+  function cachePhonesFromJson(node, depth) {
+    if (!node || typeof node !== 'object' || depth > 6) return;
+    if (!window.__SB_QF_PHONE_CACHE__) window.__SB_QF_PHONE_CACHE__ = {};
+    if (Array.isArray(node)) {
+      for (let i = 0; i < Math.min(node.length, 40); i++) {
+        cachePhonesFromJson(node[i], depth + 1);
+      }
+      return;
+    }
+    const rawPhone = node.phone || node.phoneNumber || node.mobile || node.cellPhone || node.telephone || node.factorMobilePhone || '';
+    const normPhone = normalizeIlPhone(rawPhone);
+    if (normPhone) {
+      const fullName = `${node.firstName || node.factorFirstName || ''} ${node.lastName || node.factorLastName || ''}`.trim() || node.fullName || node.name || node.displayName || '';
+      if (fullName) window.__SB_QF_PHONE_CACHE__[fullName.replace(/\s+/g, ' ').trim()] = normPhone;
+      if (node.id || node.tz || node.factorId) window.__SB_QF_PHONE_CACHE__[String(node.id || node.tz || node.factorId).trim()] = normPhone;
+    }
+    const keys = Object.keys(node);
+    for (let i = 0; i < Math.min(keys.length, 30); i++) {
+      const v = node[keys[i]];
+      if (v && typeof v === 'object') cachePhonesFromJson(v, depth + 1);
+    }
+  }
+
+  function sanitizeForSchema(val, keyName, depth) {
+    if (depth > 6) return '<MAX_DEPTH>';
+    if (val === null || val === undefined) return val;
+    const k = String(keyName || '');
+
+    if (/signature|image|base64/i.test(k)) return '<REDACTED_SIG>';
+    if (/phone|mobile|cell|telephone/i.test(k)) return '<REDACTED_PHONE>';
+    if (/firstName|lastName|fullName|displayName|driverName|email/i.test(k)) return '<REDACTED_NAME>';
+    if (/^(tz|idNumber|nationalId)$/i.test(k) || /nationalid|tz/i.test(k)) return '<REDACTED_ID>';
+    if (/token|jwt|secret|address|hash|oid|tid|personalNumber|cookie|authorization/i.test(k)) return '<REDACTED>';
+
+    if (typeof val === 'string') {
+      let s = val
+        .replace(/(?:\+?972|0)5\d[\s-]?\d{3}[\s-]?\d{4}/g, '<PHONE>')
+        .replace(/\b\d{9}\b/g, '<ID>');
+      if (s.length > 120) s = s.slice(0, 120) + '...';
+      return s;
+    }
+    if (typeof val === 'number') {
+      if (Number.isInteger(val) && val >= 100000000 && val <= 999999999) return '<ID>';
+      return val;
+    }
+    if (typeof val === 'boolean') return val;
+    if (Array.isArray(val)) {
+      return val.slice(0, 2).map(item => sanitizeForSchema(item, keyName, depth + 1));
+    }
+    if (typeof val === 'object') {
+      const out = {};
+      const keys = Object.keys(val).slice(0, 35);
+      for (const prop of keys) {
+        out[prop] = sanitizeForSchema(val[prop], prop, depth + 1);
+      }
+      return out;
+    }
+    return String(val);
+  }
+
+  function sanitizeUrlForLog(rawUrl) {
+    try {
+      const u = new URL(String(rawUrl || ''), location.origin);
+      const paramNames = Array.from(u.searchParams.keys());
+      return u.pathname + (paramNames.length ? `?params=${paramNames.join(',')}` : '');
+    } catch (_) {
+      return String(rawUrl || '').split('?')[0].slice(0, 140);
+    }
+  }
+
+  function isTelemetryUrl(url) {
+    return /\/rb_[a-f0-9-]+|dynatrace|telemetry|\/g\/collect\b|google-analytics|googletagmanager/i.test(String(url || ''));
+  }
+
+  function recordApiSchema(method, url, status, payloadObj, blocked) {
+    try {
+      const rawUrl = String(url || '');
+      if (/\/auth\//i.test(rawUrl) || isTelemetryUrl(rawUrl)) return;
+      if (!window.__SB_QF_API_LOG__) window.__SB_QF_API_LOG__ = [];
+      const entry = {
+        time: new Date().toISOString(),
+        method: String(method || 'GET').toUpperCase(),
+        path: sanitizeUrlForLog(rawUrl),
+        status: Number(status || 0),
+        blocked: Boolean(blocked),
+        schema: payloadObj !== undefined ? sanitizeForSchema(payloadObj, '', 0) : null
+      };
+      const idx = window.__SB_QF_API_LOG__.findIndex(
+        x => x.method === entry.method && x.path === entry.path && x.blocked === entry.blocked
+      );
+      if (idx !== -1) window.__SB_QF_API_LOG__.splice(idx, 1);
+      window.__SB_QF_API_LOG__.unshift(entry);
+
+      if (window.__SB_QF_API_LOG__.length > 30) {
+        const isPriority = x => x.blocked || /\/workcard\//i.test(x.path);
+        const priority = window.__SB_QF_API_LOG__.filter(isPriority);
+        const others = window.__SB_QF_API_LOG__.filter(x => !isPriority(x));
+        window.__SB_QF_API_LOG__ = priority.concat(others).slice(0, 30);
+      }
+    } catch (_) {}
+  }
+
+  function parseBodyForSchema(body) {
+    if (typeof body !== 'string' || !body.trim()) return body ? '<NON_TEXT_BODY>' : null;
+    try {
+      return JSON.parse(body);
+    } catch (_) {
+      return body.slice(0, 120);
+    }
+  }
+
+  function shouldBlockWrite(method, url) {
+    if (!isSandboxMode()) return false;
+    const m = String(method || 'GET').toUpperCase();
+    if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(m)) return false;
+    const u = String(url || '');
+    // Default-Deny: allow ONLY explicit auth/login/token or read-only lookup endpoints
+    if (
+      /\/(login|auth|token|oauth|sso|logout|refresh|openid)\b|microsoftonline|b2clogin|\b(check|validate|search|lookup|available|availability)\b|get-by-|getBy|ituran-grade/i.test(u) ||
+      /\/workcard\/api\/mission-target\/?(\?|$)/i.test(u) ||
+      /\/workcard\/api\/mission\/getMissionsByUser\b/i.test(u)
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  function logBlockedWrite(method, url, body) {
+    if (!window.__SB_QF_BLOCKED_LOG__) window.__SB_QF_BLOCKED_LOG__ = [];
+    const parsedBody = parseBodyForSchema(body);
+    const sanitizedBody = parsedBody !== null ? sanitizeForSchema(parsedBody, '', 0) : null;
+    window.__SB_QF_BLOCKED_LOG__.unshift({
+      time: new Date().toISOString(),
+      method: String(method || 'POST').toUpperCase(),
+      path: sanitizeUrlForLog(url),
+      body: sanitizedBody
+    });
+    window.__SB_QF_BLOCKED_LOG__ = window.__SB_QF_BLOCKED_LOG__.slice(0, 20);
+    recordApiSchema(method, url, 200, parsedBody, true);
+    if (typeof syncSandboxBanner === 'function') syncSandboxBanner();
+    if (typeof showToast === 'function') {
+      showToast('🛡️ מצב בדיקה: שליחה לשרת נחסמה — לא נשלחה הודעה לקצין הרכב!');
+    }
+  }
+
+  function installNetworkHooks() {
+    if (window.__SB_QF_NET_HOOKED__) return;
+    window.__SB_QF_NET_HOOKED__ = true;
+    window.__SB_QF_PHONE_CACHE__ = window.__SB_QF_PHONE_CACHE__ || {};
+    window.__SB_QF_BLOCKED_LOG__ = window.__SB_QF_BLOCKED_LOG__ || [];
+    window.__SB_QF_API_LOG__ = window.__SB_QF_API_LOG__ || [];
+
+    const captureMissionsReq = (rawUrl, authHdr, reqBody) => {
+      try {
+        const uStr = String(rawUrl || '');
+        if (!/\/workcard\/api\/mission\/getMissionsByUser\b/i.test(uStr)) return;
+        const absUrl = new URL(uStr, location.origin).href;
+        window.__SB_QF_MISSIONS_REQ__ = {
+          url: absUrl,
+          authHeader: authHdr ? String(authHdr) : '',
+          body: typeof reqBody === 'string' && reqBody.trim() ? reqBody : '{}'
+        };
+      } catch (_) {}
+    };
+
+    const captureCreatedTicketId = (rawUrl, data) => {
+      try {
+        const uStr = String(rawUrl || '');
+        if (!/\/workcard\/api\/mission/i.test(uStr) || /getMissionsByUser/i.test(uStr)) return;
+        const tid = data && (data.id || data.missionId || (data.data && (data.data.id || data.data.missionId)));
+        if (tid && /^\d{4,12}$/.test(String(tid))) {
+          window.__SB_QF_LAST_CREATED_TICKET_ID__ = String(tid);
+        }
+      } catch (_) {}
+    };
+
+    const origFetch = window.fetch;
+    if (typeof origFetch === 'function') {
+      window.fetch = function (input, init) {
+        const url = typeof input === 'string' ? input : (input && input.url) || '';
+        const method = (init && init.method) || (input && input.method) || 'GET';
+        const body = init && init.body !== undefined ? init.body : '';
+        if (shouldBlockWrite(method, url)) {
+          if (!isTelemetryUrl(url)) {
+            logBlockedWrite(method, url, body);
+          }
+          const mockPayload = JSON.stringify({ ok: true, id: 9990001, missionId: 9990001, status: 'PENDING', mock: true });
+          return Promise.resolve(new Response(mockPayload, { status: 200, headers: { 'Content-Type': 'application/json' } }));
+        }
+        try {
+          let authHdr = '';
+          const h = (init && init.headers) || (input && input.headers);
+          if (h) {
+            if (typeof h.get === 'function') authHdr = h.get('Authorization') || h.get('authorization') || '';
+            else if (typeof h === 'object') authHdr = h.Authorization || h.authorization || '';
+          }
+          captureMissionsReq(url, authHdr, body);
+        } catch (_) {}
+        return origFetch.apply(this, arguments).then(res => {
+          try {
+            const upperMethod = String(method || 'GET').toUpperCase();
+            if ((upperMethod === 'GET' || upperMethod === 'POST') && res && typeof res.clone === 'function') {
+              const ct = res.headers && res.headers.get('content-type');
+              if (ct && ct.includes('application/json')) {
+                res.clone().json().then(data => {
+                  cachePhonesFromJson(data, 0);
+                  cacheStationsFromApi(url, data);
+                  recordApiSchema(upperMethod, url, res.status, data, false);
+                  if (upperMethod === 'POST') captureCreatedTicketId(url, data);
+                }).catch(() => {});
+              }
+            }
+          } catch (_) {}
+          return res;
+        });
+      };
+    }
+
+    const origOpen = XMLHttpRequest.prototype.open;
+    const origSetHeader = XMLHttpRequest.prototype.setRequestHeader;
+    const origSend = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.open = function (method, url) {
+      this.__sbMethod = method || 'GET';
+      this.__sbUrl = url || '';
+      this.__sbHeaders = {};
+      return origOpen.apply(this, arguments);
+    };
+    XMLHttpRequest.prototype.setRequestHeader = function (name, value) {
+      try {
+        if (!this.__sbHeaders) this.__sbHeaders = {};
+        this.__sbHeaders[String(name || '').toLowerCase()] = String(value || '');
+      } catch (_) {}
+      return origSetHeader.apply(this, arguments);
+    };
+    XMLHttpRequest.prototype.send = function (body) {
+      if (shouldBlockWrite(this.__sbMethod, this.__sbUrl)) {
+        if (!isTelemetryUrl(this.__sbUrl)) {
+          logBlockedWrite(this.__sbMethod, this.__sbUrl, body);
+        }
+        const xhr = this;
+        const mockObj = { ok: true, id: 9990001, missionId: 9990001, status: 'PENDING', mock: true };
+        const mockPayload = JSON.stringify(mockObj);
+        xhr.getAllResponseHeaders = () => 'content-type: application/json\r\n';
+        xhr.getResponseHeader = (name) => (/^content-type$/i.test(String(name || '')) ? 'application/json' : null);
+        setTimeout(() => {
+          try {
+            Object.defineProperty(xhr, 'readyState', { configurable: true, get: () => 4 });
+            Object.defineProperty(xhr, 'status', { configurable: true, get: () => 200 });
+            Object.defineProperty(xhr, 'statusText', { configurable: true, get: () => 'OK' });
+            Object.defineProperty(xhr, 'responseURL', { configurable: true, get: () => String(xhr.__sbUrl || '') });
+            Object.defineProperty(xhr, 'responseText', { configurable: true, get: () => mockPayload });
+            Object.defineProperty(xhr, 'response', { configurable: true, get: () => (xhr.responseType === 'json' ? mockObj : mockPayload) });
+            xhr.dispatchEvent(new Event('readystatechange'));
+            xhr.dispatchEvent(new ProgressEvent('load'));
+            xhr.dispatchEvent(new ProgressEvent('loadend'));
+          } catch (_) {}
+        }, 40);
+        return;
+      }
+      try {
+        const authHdr = this.__sbHeaders && this.__sbHeaders['authorization'] ? this.__sbHeaders['authorization'] : '';
+        captureMissionsReq(this.__sbUrl, authHdr, body);
+      } catch (_) {}
+      this.addEventListener('load', function () {
+        try {
+          const upperMethod = String(this.__sbMethod || 'GET').toUpperCase();
+          if (upperMethod !== 'GET' && upperMethod !== 'POST') return;
+          let parsed = null;
+          if (this.responseType === 'json' && this.response && typeof this.response === 'object') {
+            parsed = this.response;
+          } else if (typeof this.responseText === 'string' && (this.responseText.startsWith('{') || this.responseText.startsWith('['))) {
+            parsed = JSON.parse(this.responseText);
+          }
+          if (parsed !== null) {
+            cachePhonesFromJson(parsed, 0);
+            cacheStationsFromApi(this.__sbUrl, parsed);
+            recordApiSchema(upperMethod, this.__sbUrl, this.status, parsed, false);
+            if (upperMethod === 'POST') captureCreatedTicketId(this.__sbUrl, parsed);
+          }
+        } catch (_) {}
+      });
+      return origSend.apply(this, arguments);
+    };
+
+    try {
+      if (navigator && typeof navigator.sendBeacon === 'function') {
+        const origBeacon = navigator.sendBeacon.bind(navigator);
+        navigator.sendBeacon = function (url, data) {
+          if (isSandboxMode()) {
+            if (!isTelemetryUrl(url)) {
+              logBlockedWrite('BEACON', url, data);
+            }
+            return true;
+          }
+          return origBeacon(url, data);
+        };
+      }
+    } catch (_) {}
+  }
+  installNetworkHooks();
+
+  // ---------------------------------------------------------------------------
   // 2. Helpers & State
   // ---------------------------------------------------------------------------
   function escapeHtml(str) {
@@ -188,18 +580,209 @@
   }
 
   function getSortedTripPurposes() {
-    const counts = appData.purposeCounts || {};
-    return TRIP_PURPOSES
-      .map((purpose, idx) => ({ purpose, count: Number(counts[purpose] || 0), idx }))
-      .sort((a, b) => (b.count !== a.count ? b.count - a.count : a.idx - b.idx))
-      .map(item => item.purpose);
+    const recents = Array.isArray(appData.recentPurposes) ? appData.recentPurposes : [];
+    const seen = new Set();
+    const ordered = [];
+    for (const item of recents) {
+      if (item && item.value && TRIP_PURPOSES.includes(item.value) && !seen.has(item.value)) {
+        seen.add(item.value);
+        ordered.push(item.value);
+      }
+    }
+    for (const p of TRIP_PURPOSES) {
+      if (!seen.has(p)) {
+        seen.add(p);
+        ordered.push(p);
+      }
+    }
+    return ordered;
   }
 
   function recordPurposeUsage(purpose) {
     if (!purpose || !TRIP_PURPOSES.includes(purpose)) return;
+    if (!Array.isArray(appData.recentPurposes)) appData.recentPurposes = [];
+    appData.recentPurposes = [
+      { value: purpose, ts: Date.now() },
+      ...appData.recentPurposes.filter(x => x && x.value !== purpose)
+    ].slice(0, 20);
     if (!appData.purposeCounts || typeof appData.purposeCounts !== 'object') appData.purposeCounts = {};
     appData.purposeCounts[purpose] = Number(appData.purposeCounts[purpose] || 0) + 1;
     saveData();
+  }
+
+  function formatRelativeDay(ts) {
+    if (!ts) return '';
+    const diffDays = Math.floor((Date.now() - Number(ts)) / 86400000);
+    if (diffDays <= 0) return 'היום';
+    if (diffDays === 1) return 'אתמול';
+    if (diffDays <= 7) return `לפני ${diffDays} ימים`;
+    return 'לאחרונה';
+  }
+
+  function ensureVehicleSaved(plate, nickname) {
+    const cleanPlate = String(plate || '').trim();
+    if (cleanPlate.length < 4) return false;
+    if (!Array.isArray(appData.vehicles)) appData.vehicles = [];
+    if (!appData.vehicles.some(v => String(v.plate || '').trim() === cleanPlate)) {
+      appData.vehicles.push({ name: String(nickname || '').trim() || 'רכב', plate: cleanPlate });
+      return true;
+    }
+    return false;
+  }
+
+  function recordVehicleUsage(plate, nickname) {
+    const cleanPlate = String(plate || '').trim();
+    if (!cleanPlate) return;
+    ensureVehicleSaved(cleanPlate, nickname);
+    const saved = (appData.vehicles || []).find(v => String(v.plate || '').trim() === cleanPlate);
+    const name = String(nickname || (saved && saved.name) || '').trim();
+    if (!Array.isArray(appData.recentVehicles)) appData.recentVehicles = [];
+    appData.recentVehicles = [
+      { plate: cleanPlate, name, ts: Date.now() },
+      ...appData.recentVehicles.filter(x => x && x.plate !== cleanPlate)
+    ].slice(0, 12);
+    saveData();
+  }
+
+  function getSortedVehicles() {
+    const recents = Array.isArray(appData.recentVehicles) ? appData.recentVehicles : [];
+    const savedMap = new Map((appData.vehicles || []).map(v => [String(v.plate || '').trim(), v]));
+    const seen = new Set();
+    const list = [];
+
+    for (const r of recents) {
+      const p = String(r && r.plate || '').trim();
+      if (!p || seen.has(p)) continue;
+      seen.add(p);
+      const saved = savedMap.get(p);
+      list.push({
+        plate: p,
+        name: (saved && saved.name) || r.name || 'רכב',
+        recentTs: Number(r.ts || 0),
+        isSaved: Boolean(saved)
+      });
+    }
+    for (const v of (appData.vehicles || [])) {
+      const p = String(v && v.plate || '').trim();
+      if (!p || seen.has(p)) continue;
+      seen.add(p);
+      list.push({
+        plate: p,
+        name: v.name || 'רכב',
+        recentTs: 0,
+        isSaved: true
+      });
+    }
+    return list;
+  }
+
+  function recordPlaceUsage(place) {
+    const clean = String(place || '').replace(/\s+/g, ' ').trim();
+    if (clean.length < 2) return;
+    if (!Array.isArray(appData.recentPlaces)) appData.recentPlaces = [];
+    appData.recentPlaces = [
+      { value: clean, ts: Date.now() },
+      ...appData.recentPlaces.filter(x => x && x.value !== clean)
+    ].slice(0, 30);
+    saveData();
+  }
+
+  function cacheStationsFromApi(url, data) {
+    try {
+      const u = String(url || '').toLowerCase();
+      if (!u.includes('suggestedstation') && !u.includes('/base/api/base/active')) return;
+      const names = [];
+      const walk = (node, depth) => {
+        if (!node || depth > 4) return;
+        if (Array.isArray(node)) {
+          for (let i = 0; i < Math.min(node.length, 400); i++) walk(node[i], depth + 1);
+          return;
+        }
+        if (typeof node === 'object') {
+          const cand = node.description || node.name || '';
+          if (typeof cand === 'string') {
+            const c = cand.replace(/\s+/g, ' ').trim();
+            if (c.length >= 2 && /[\u0590-\u05FF]/.test(c)) names.push(c);
+          }
+          if (Array.isArray(node.camps)) walk(node.camps, depth + 1);
+        }
+      };
+      walk(data, 0);
+      if (names.length === 0) return;
+      const existing = new Set(Array.isArray(appData.cachedStations) ? appData.cachedStations : []);
+      let added = 0;
+      for (const n of names) {
+        if (!existing.has(n) && existing.size < 600) {
+          existing.add(n);
+          added++;
+        }
+      }
+      if (added > 0) {
+        appData.cachedStations = Array.from(existing);
+        saveData();
+      }
+    } catch (_) {}
+  }
+
+  function getAllPlaceCandidates() {
+    const seen = new Set();
+    const out = [];
+    const push = (val, isRecent, sub) => {
+      const clean = String(val || '').replace(/\s+/g, ' ').trim();
+      if (clean.length < 2 || seen.has(clean)) return;
+      seen.add(clean);
+      out.push({ value: clean, label: clean, sub: sub || '', isRecent: Boolean(isRecent) });
+    };
+
+    for (const r of (appData.recentPlaces || [])) {
+      if (r && r.value) push(r.value, true, formatRelativeDay(r.ts));
+    }
+    for (const r of (appData.routes || [])) {
+      if (r) {
+        push(r.origin, false, 'במסלולים שלי');
+        if (r.stop) push(r.stop, false, 'עצירה שמורה');
+        push(r.dest, false, 'במסלולים שלי');
+      }
+    }
+    for (const st of (appData.cachedStations || [])) {
+      push(st, false, 'SmartBase');
+    }
+    for (const bp of BUILTIN_PLACES) {
+      push(bp, false, '');
+    }
+    return out;
+  }
+
+  function recordPersonUsage(id) {
+    const cleanId = String(id || '').replace(/\D/g, '').slice(0, 9);
+    if (cleanId.length !== 9 || cleanId === appData.myId) return;
+    if (!Array.isArray(appData.recentPeople)) appData.recentPeople = [];
+    appData.recentPeople = [
+      { id: cleanId, ts: Date.now() },
+      ...appData.recentPeople.filter(x => x && x.id !== cleanId)
+    ].slice(0, 20);
+    saveData();
+  }
+
+  function getSortedPeople() {
+    const recents = Array.isArray(appData.recentPeople) ? appData.recentPeople : [];
+    const byId = new Map((appData.people || []).map(p => [String(p.id || ''), p]));
+    const seen = new Set();
+    const out = [];
+    for (const r of recents) {
+      const p = byId.get(String(r && r.id || ''));
+      if (p && !seen.has(p.id)) {
+        seen.add(p.id);
+        out.push({ ...p, isRecent: true, recentTs: Number(r.ts || 0) });
+      }
+    }
+    for (const p of (appData.people || [])) {
+      if (p && p.id && !seen.has(p.id)) {
+        seen.add(p.id);
+        out.push({ ...p, isRecent: false, recentTs: 0 });
+      }
+    }
+    return out;
   }
 
   function autoSaveRouteIfNew(origin, stop, dest, purpose, tripType) {
@@ -244,14 +827,15 @@
     quickDest: appData.routes[0]?.dest || '',
     quickPurpose: appData.routes[0]?.purpose || 'תפקיד',
     quickTripType: appData.routes[0]?.tripType || 'נסיעה מנהלתית',
-    selectedVehiclePlate: appData.vehicles[0]?.plate || '',
+    selectedVehiclePlate: getSortedVehicles()[0]?.plate || '',
     driverChoice: 'me',
-    driverPersonId: appData.people[0]?.id || '',
+    driverPersonId: getSortedPeople()[0]?.id || '',
     driverCustomId: '',
     cmdChoice: 'me',
-    cmdPersonId: appData.people[0]?.id || '',
+    cmdPersonId: getSortedPeople()[0]?.id || '',
     cmdCustomId: '',
-    dispPersonId: appData.people[0]?.id || '',
+    dispChoice: 'person',
+    dispPersonId: getSortedPeople()[0]?.id || '',
     dispCustomId: '',
     quickOdometer: '',
     calibratingKey: null
@@ -279,6 +863,29 @@
       if (keys[i].startsWith('__reactProps$')) return el[keys[i]];
     }
     return null;
+  }
+
+  function safeReactClick(el) {
+    if (!el) return false;
+    const rp = getReactProps(el);
+    if (rp && typeof rp.onClick === 'function') {
+      try {
+        rp.onClick({ preventDefault() {}, stopPropagation() {}, target: el, currentTarget: el });
+        return true;
+      } catch (_) {}
+    }
+    robustClick(el);
+    return true;
+  }
+
+  function apTrace(msg) {
+    try {
+      if (!Array.isArray(window.__SB_QF_AUTOPILOT_TRACE__)) window.__SB_QF_AUTOPILOT_TRACE__ = [];
+      window.__SB_QF_AUTOPILOT_TRACE__.push(msg);
+      if (window.__SB_QF_AUTOPILOT_TRACE__.length > 30) {
+        window.__SB_QF_AUTOPILOT_TRACE__ = window.__SB_QF_AUTOPILOT_TRACE__.slice(-30);
+      }
+    } catch (_) {}
   }
 
   function getContextProviderValue(fiber) {
@@ -1088,10 +1695,10 @@
       }
     }
     if (location.hash && location.hash.startsWith('#/sign')) return 3;
+    if (hasVisibleText('אישור וחתימה') || hasVisibleText('קראתי והבנתי את ההנחיות') || hasVisibleText('נהג ומפקד משימה באחריותך') || hasVisibleText('נהג ומפקד משימה')) return 3;
     try { window.scrollTo(0, 0); } catch (_) {}
     if (hasVisibleText('תכנון הנסיעה') || hasVisibleText('לאן נוסעים?')) return 1;
     if (hasVisibleText('שיבוץ רכב וצוות') || hasVisibleText('בחירת מפקד משלח')) return 2;
-    if (hasVisibleText('אישור וחתימה') || hasVisibleText('קראתי והבנתי את ההנחיות')) return 3;
     return 0;
   }
 
@@ -1198,7 +1805,7 @@
       }
     }
 
-    // Bonus: auto-update last odometer from "פרטי הרכב" (e.g. "מספר רכב צ- 727198", "ק"מ סופי 32397")
+    // Bonus: auto-update last odometer & recent vehicle from "פרטי הרכב" (e.g. "מספר רכב צ- 727198", "ק"מ סופי 32397")
     const plateMatch = bodyText.match(/מספר רכב\s*צ?-?\s*(\d{4,9})/);
     const odoMatch = bodyText.match(/ק"מ סופי\s*(\d{2,7})/) || bodyText.match(/ק"מ התחלתי\s*(\d{2,7})/);
     if (plateMatch && odoMatch) {
@@ -1207,7 +1814,7 @@
       if (!appData.lastOdometers) appData.lastOdometers = {};
       if (appData.lastOdometers[p] !== o) {
         appData.lastOdometers[p] = o;
-        saveData();
+        recordVehicleUsage(p);
       }
     }
 
@@ -1344,7 +1951,7 @@
 
       .tabs {
         display: grid;
-        grid-template-columns: 1fr 1fr;
+        grid-template-columns: repeat(3, 1fr);
         background: var(--bg-subtle);
         padding: 4px;
         margin: 12px 14px 6px;
@@ -1354,13 +1961,14 @@
       .tab-btn {
         border: none;
         background: transparent;
-        padding: 10px 8px;
+        padding: 9px 4px;
         border-radius: 10px;
-        font-size: 13px;
+        font-size: 12px;
         font-weight: 800;
         color: var(--text-muted);
         cursor: pointer;
         transition: all .15s;
+        white-space: nowrap;
       }
       .tab-btn.active {
         background: var(--primary);
@@ -1578,12 +2186,177 @@
         box-shadow: 0 10px 25px rgba(220,38,38,0.45);
       }
       .calib-banner.show { display: flex; }
+
+      .sandbox-banner {
+        display: none;
+        position: fixed;
+        top: 0;
+        left: 0;
+        right: 0;
+        z-index: 2147483647;
+        background: linear-gradient(90deg, #b91c1c 0%, #d97706 100%);
+        color: #ffffff;
+        padding: 7px 12px;
+        font-size: 12px;
+        font-weight: 900;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+      }
+      .sandbox-banner.show { display: flex; }
+
+      .ticket-hud {
+        display: none;
+        position: fixed;
+        bottom: 66px;
+        right: 10px;
+        left: 10px;
+        margin: 0 auto;
+        max-width: 460px;
+        z-index: 2147483645;
+        background: rgba(11, 16, 29, 0.94);
+        color: #f8fafc;
+        border: 1.5px solid #4c43c7;
+        border-radius: 18px;
+        padding: 9px 11px;
+        box-shadow: 0 12px 30px rgba(2, 6, 23, 0.48);
+        backdrop-filter: blur(8px);
+        flex-direction: column;
+        gap: 7px;
+      }
+      .ticket-hud.show { display: flex; }
+      .hud-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+      .hud-title { font-size: 12px; font-weight: 900; color: #f8fafc; }
+      .hud-sub { font-size: 11px; font-weight: 700; color: #a5b4fc; }
+      .hud-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+      .hud-btn {
+        border: 1px solid rgba(255,255,255,0.18);
+        background: #1c2640;
+        color: #ffffff;
+        border-radius: 10px;
+        padding: 6px 10px;
+        font-size: 11px;
+        font-weight: 800;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .hud-btn.primary { background: #5b4ce6; border-color: #818cf8; }
+      .hud-btn.emerald { background: #059669; border-color: #34d399; }
+      .hud-btn.amber { background: #d97706; border-color: #fbbf24; }
+      .hud-btn.danger { background: #dc2626; border-color: #f87171; }
+
+      .qf-modal-overlay {
+        display: none;
+        position: fixed;
+        inset: 0;
+        z-index: 2147483647;
+        background: rgba(2, 6, 23, 0.78);
+        backdrop-filter: blur(5px);
+        align-items: center;
+        justify-content: center;
+        padding: 16px;
+      }
+      .qf-modal-overlay.open { display: flex; }
+      .qf-modal-card {
+        background: var(--bg-sheet);
+        color: var(--text);
+        width: 100%;
+        max-width: 420px;
+        border-radius: 22px;
+        border: 1px solid var(--border);
+        box-shadow: 0 20px 48px rgba(0, 0, 0, 0.55);
+        padding: 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        max-height: 86vh;
+        overflow-y: auto;
+      }
+
+      /* Searchable Autocomplete Combobox */
+      .ac-wrap { position: relative; width: 100%; }
+      .ac-input-wrap { position: relative; display: flex; align-items: center; }
+      .ac-input { padding-left: 34px !important; }
+      .ac-clear {
+        position: absolute;
+        left: 7px;
+        top: 50%;
+        transform: translateY(-50%);
+        width: 24px;
+        height: 24px;
+        border-radius: 9999px;
+        border: none;
+        background: var(--bg-subtle);
+        color: var(--text-muted);
+        font-size: 12px;
+        font-weight: 900;
+        cursor: pointer;
+        display: none;
+        align-items: center;
+        justify-content: center;
+        padding: 0;
+      }
+      .ac-clear.show { display: inline-flex; }
+      .ac-list {
+        display: none;
+        position: absolute;
+        top: calc(100% + 4px);
+        left: 0;
+        right: 0;
+        z-index: 999;
+        background: var(--bg-sheet);
+        border: 1.5px solid var(--primary);
+        border-radius: 14px;
+        max-height: 205px;
+        overflow-y: auto;
+        box-shadow: 0 14px 32px rgba(0, 0, 0, 0.52);
+        padding: 4px;
+      }
+      .ac-list.open { display: block; }
+      .ac-item {
+        width: 100%;
+        text-align: right;
+        border: none;
+        background: transparent;
+        color: var(--text);
+        padding: 9px 10px;
+        border-radius: 10px;
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        font-size: 13px;
+        font-weight: 700;
+      }
+      .ac-item:hover, .ac-item:active { background: rgba(108, 92, 231, 0.24); }
+      .ac-main { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .ac-sub { font-size: 11px; color: var(--text-muted); font-weight: 600; flex-shrink: 0; }
+      .ac-badge {
+        font-size: 10px;
+        font-weight: 800;
+        padding: 2px 7px;
+        border-radius: 9999px;
+        background: rgba(108, 92, 231, 0.22);
+        color: #a5b4fc;
+        flex-shrink: 0;
+      }
+      .ac-empty { padding: 10px 12px; font-size: 12px; color: var(--text-muted); text-align: center; font-weight: 600; }
     </style>
+
+    <div id="qf-sandbox-banner" class="sandbox-banner">
+      <span id="qf-sandbox-banner-text">🧪 מצב בדיקה פעיל — שליחת כרטיס חסומה! (לא תקף לנסיעה)</span>
+      <button id="qf-sandbox-off" type="button" class="hud-btn danger">כבה</button>
+    </div>
 
     <button id="qf-fab" type="button" class="quickfill-fab">
       <span>⚡</span>
       <span>מילוי מהיר</span>
     </button>
+
+    <div id="qf-ticket-hud" class="ticket-hud"></div>
+    <div id="qf-close-modal" class="qf-modal-overlay"></div>
 
     <div id="qf-toast" class="toast"></div>
     <div id="qf-calib-banner" class="calib-banner">
@@ -1597,7 +2370,7 @@
           <div class="sheet-title-wrap">
             <span style="font-size:20px;">⚡</span>
             <div>
-              <h2 class="sheet-title">מילוי מהיר • SmartBase <span style="font-size:11px;opacity:0.65;font-weight:700;">v3.1.1</span></h2>
+              <h2 class="sheet-title">מילוי מהיר • SmartBase <span style="font-size:11px;opacity:0.65;font-weight:700;">v${SCRIPT_VERSION}</span></h2>
               <p id="qf-subtitle" class="sheet-sub">שלב 1 • תכנון נסיעה ומסלולים</p>
             </div>
           </div>
@@ -1609,7 +2382,8 @@
 
         <div class="tabs">
           <button id="tab-fill" type="button" class="tab-btn active">⚡ מילוי מהיר</button>
-          <button id="tab-manage" type="button" class="tab-btn">⚙️ ניהול רשימות ות"ז</button>
+          <button id="tab-trip" type="button" class="tab-btn">🚗 נסיעה</button>
+          <button id="tab-manage" type="button" class="tab-btn">⚙️ ניהול</button>
         </div>
 
         <div id="qf-step-bar" class="step-bar">
@@ -1635,6 +2409,28 @@
   const calibBanner = shadow.getElementById('qf-calib-banner');
   const calibText = shadow.getElementById('qf-calib-text');
   const calibCancel = shadow.getElementById('qf-calib-cancel');
+  const sandboxBanner = shadow.getElementById('qf-sandbox-banner');
+  const sandboxBannerText = shadow.getElementById('qf-sandbox-banner-text');
+  const sandboxOffBtn = shadow.getElementById('qf-sandbox-off');
+  const ticketHud = shadow.getElementById('qf-ticket-hud');
+  const closeModal = shadow.getElementById('qf-close-modal');
+
+  function syncSandboxBanner() {
+    if (!sandboxBanner) return;
+    const active = isSandboxMode();
+    sandboxBanner.classList.toggle('show', active);
+    if (sandboxBannerText && active) {
+      const blockedCount = Array.isArray(window.__SB_QF_BLOCKED_LOG__) ? window.__SB_QF_BLOCKED_LOG__.length : 0;
+      sandboxBannerText.textContent = blockedCount > 0
+        ? `🧪 מצב בדיקה פעיל — שליחה חסומה! (נחסמו: ${blockedCount})`
+        : '🧪 מצב בדיקה פעיל — שליחת כרטיס חסומה! (לא תקף לנסיעה)';
+    }
+  }
+  sandboxOffBtn.addEventListener('click', () => {
+    setSandboxMode(false);
+    showToast('מצב בדיקה כובה — שליחת כרטיס פעילה כרגיל');
+    if (extState.open) render();
+  });
 
   function applyTheme() {
     const isLight = appData.theme === 'light';
@@ -1670,10 +2466,20 @@
   // ---------------------------------------------------------------------------
   // 5. Render Views (Focused, Scannable, Zero Clutter)
   // ---------------------------------------------------------------------------
+  function syncTripTabBadge() {
+    const tripTabBtn = shadow.getElementById('tab-trip');
+    if (!tripTabBtn) return;
+    const trip = getLiveTripState();
+    const watch = getNativeSignWatchState().active ? { active: true } : getSignWatchState();
+    tripTabBtn.textContent = (trip.active || watch.active) ? '🚗 נסיעה ●' : '🚗 נסיעה';
+  }
+
   function render() {
     applyTheme();
     shadow.getElementById('tab-fill').classList.toggle('active', extState.tab === 'fill');
+    shadow.getElementById('tab-trip').classList.toggle('active', extState.tab === 'trip');
     shadow.getElementById('tab-manage').classList.toggle('active', extState.tab === 'manage');
+    syncTripTabBadge();
     stepBar.style.display = extState.tab === 'fill' ? 'grid' : 'none';
 
     shadow.querySelectorAll('.step-chip').forEach(btn => {
@@ -1683,6 +2489,9 @@
     if (extState.tab === 'manage') {
       subtitleEl.textContent = 'ניהול ת"ז קבועה, מסלולים, רכבים ואנשים';
       renderManage();
+    } else if (extState.tab === 'trip') {
+      subtitleEl.textContent = 'מעקב נסיעה חי • GPS, חתימות וסגירה מהירה';
+      renderTripTab();
     } else if (extState.step === 1) {
       subtitleEl.textContent = 'שלב 1 • תכנון נסיעה ומסלולים';
       renderStep1();
@@ -1723,6 +2532,7 @@
         }
         return null;
       }, 4000, 120);
+      if (stationOptions) cacheStationsFromApi('suggestedstation', stationOptions);
 
       const resOrigin = resolveStationName(cleanOrigin, stationOptions);
       const resStop = cleanStop ? resolveStationName(cleanStop, stationOptions) : '';
@@ -1785,12 +2595,7 @@
         .filter(b => !b.closest('#sb-qf-host') && b.textContent.trim() === extState.quickTripType);
       if (tripBtns.length > 0) {
         const tripBtn = tripBtns[0];
-        const rp = getReactProps(tripBtn);
-        if (rp && typeof rp.onClick === 'function') {
-          rp.onClick({ preventDefault() {}, stopPropagation() {} });
-        } else {
-          robustClick(tripBtn);
-        }
+        safeReactClick(tripBtn);
         const desiredEnum = extState.quickTripType === 'נסיעה מבצעית' ? 'OPERATIONAL' : 'ADMINISTRATIVE';
         const ctxNow = findMissionContext();
         if (ctxNow && typeof ctxNow.setMissionType === 'function') {
@@ -1816,12 +2621,7 @@
       if (!ready1) return false;
 
       if (ready1.btn && !ready1.btn.disabled) {
-        const rp = getReactProps(ready1.btn);
-        if (rp && typeof rp.onClick === 'function') {
-          rp.onClick({ preventDefault() {}, stopPropagation() {} });
-        } else {
-          robustClick(ready1.btn);
-        }
+        safeReactClick(ready1.btn);
       } else {
         const sw = findSwipperContext();
         if (sw && typeof sw.passToNextView === 'function') sw.passToNextView();
@@ -1885,12 +2685,7 @@
       const btn = allBtns.find(b => isVisible(b) && b.textContent.trim() === txt) ||
                   allBtns.find(b => b.textContent.trim() === txt);
       if (btn) {
-        const rp = getReactProps(btn);
-        if (rp && typeof rp.onClick === 'function') {
-          rp.onClick({ preventDefault() {}, stopPropagation() {} });
-        } else {
-          robustClick(btn);
-        }
+        safeReactClick(btn);
         highlightPageEl(btn);
         return btn;
       }
@@ -1998,15 +2793,20 @@
       // 4. Dispatcher / Meshaleah Commander (FACTOR_TYPE_IDS.MESHALEAH_COMMANDER = 2)
       //    Note: Privileged users (Keva/AAZ/Vehicle Officer) also get "אני מפקד משלח" / "בחירת מפקד משלח" toggle buttons!
       const dispId = extState.dispPersonId === NEW_ID_VAL ? extState.dispCustomId : extState.dispPersonId;
+      const isDispMe = extState.dispChoice === 'me' || (extState.dispChoice !== 'person' && dispId && appData.myId && dispId === appData.myId);
       const hasSelfMeshaleahBtn = Array.from(document.querySelectorAll('button'))
-        .some(b => !b.closest('#sb-qf-host') && b.textContent.trim() === 'אני מפקד משלח');
+        .some(b => !b.closest('#sb-qf-host') && (b.textContent.trim() === 'אני מפקד משלח' || b.textContent.trim() === 'אני משלח'));
 
-      if (hasSelfMeshaleahBtn && dispId && appData.myId && dispId === appData.myId) {
-        await triggerReactButtonByExactText(['אני מפקד משלח']);
-        await delay(180);
+      if (isDispMe) {
+        if (hasSelfMeshaleahBtn) {
+          await triggerReactButtonByExactText(['אני מפקד משלח', 'אני משלח']);
+          await delay(180);
+        } else if (appData.myId) {
+          await fillOfficialIdByFactorType(2, appData.myId);
+        }
       } else {
         if (hasSelfMeshaleahBtn) {
-          await triggerReactButtonByExactText(['בחירת מפקד משלח']);
+          await triggerReactButtonByExactText(['בחירת מפקד משלח', 'בחירת משלח']);
           await delay(220);
         }
         if (dispId) {
@@ -2029,31 +2829,30 @@
       }, 8000, 160);
 
       learnNamesFromSmartBaseState();
-      if (!step2NextBtn) return false;
-
-      const rp = getReactProps(step2NextBtn);
-      if (rp && typeof rp.onClick === 'function') {
-        rp.onClick({ preventDefault() {}, stopPropagation() {} });
-      } else {
-        robustClick(step2NextBtn);
+      if (!step2NextBtn) {
+        apTrace('step2:noNextBtn');
+        return false;
       }
 
+      apTrace('step2:clickNext');
+      safeReactClick(step2NextBtn);
+
       let arrived3 = await waitForCondition(() => {
-        const txt = document.body ? document.body.innerText : '';
-        return detectCurrentPageStep() === 3 || txt.includes('שמרנו את המשימה שלך');
+        return detectCurrentPageStep() === 3 || hasVisibleText('שמרנו את המשימה שלך');
       }, 3000, 140);
 
       if (!arrived3) {
         const sw = findSwipperContext();
         if (sw && typeof sw.passToNextView === 'function' && sw.viewIndex === 1) {
+          apTrace('step2:passToNextView');
           sw.passToNextView();
           arrived3 = await waitForCondition(() => {
-            const txt = document.body ? document.body.innerText : '';
-            return detectCurrentPageStep() === 3 || txt.includes('שמרנו את המשימה שלך');
+            return detectCurrentPageStep() === 3 || hasVisibleText('שמרנו את המשימה שלך');
           }, 3000, 140);
         }
       }
 
+      apTrace('step2:arrived3=' + Boolean(arrived3));
       await delay(280);
       return Boolean(arrived3);
     }
@@ -2113,16 +2912,30 @@
       }
     }
 
-    const dispId = extState.dispPersonId === NEW_ID_VAL ? extState.dispCustomId : extState.dispPersonId;
-    if (dispId) {
+    if (extState.dispChoice === 'me') {
+      const btn = findButtonByText(['אני מפקד משלח', 'אני משלח']);
+      if (btn) robustClick(btn);
+      await delay(180);
       const dispEl = findField('dispId');
-      if (dispEl) {
-        setNativeInputValue(dispEl, dispId);
+      if (dispEl && isVisible(dispEl) && appData.myId) {
+        setNativeInputValue(dispEl, appData.myId);
         dispEl.dispatchEvent(new Event('blur', { bubbles: true }));
-        if (extState.dispPersonId === NEW_ID_VAL && dispId.length === 9) {
-          registerPersonIdForAutoName(dispId, 'disp', 'מפקד משלח');
-          extState.dispPersonId = dispId;
-          extState.dispCustomId = '';
+      }
+    } else {
+      const btn = findButtonByText(['בחירת מפקד משלח', 'בחירת משלח']);
+      if (btn) robustClick(btn);
+      await delay(200);
+      const dispId = extState.dispPersonId === NEW_ID_VAL ? extState.dispCustomId : extState.dispPersonId;
+      if (dispId) {
+        const dispEl = findField('dispId');
+        if (dispEl) {
+          setNativeInputValue(dispEl, dispId);
+          dispEl.dispatchEvent(new Event('blur', { bubbles: true }));
+          if (extState.dispPersonId === NEW_ID_VAL && dispId.length === 9) {
+            registerPersonIdForAutoName(dispId, 'disp', 'מפקד משלח');
+            extState.dispPersonId = dispId;
+            extState.dispCustomId = '';
+          }
         }
       }
     }
@@ -2131,80 +2944,201 @@
     if (!clickedNext) return false;
 
     const arrivedStep3 = await waitForCondition(() => {
-      const txt = document.body ? document.body.innerText : '';
-      return detectCurrentPageStep() === 3 || txt.includes('שמרנו את המשימה שלך');
+      return detectCurrentPageStep() === 3 || hasVisibleText('שמרנו את המשימה שלך');
     }, 6500, 150);
     await delay(300);
     return Boolean(arrivedStep3);
   }
 
-  // Multi-strategy opener for Step 3 ("קראתי והבנתי" -> "חתימה דיגיטלית"), verifying after each attempt
+  // Multi-strategy opener for Step 3 ("קראתי והבנתי" -> "חתימה דיגיטלית"), never unchecking an already-checked box
   async function openSignDialogOnStep3() {
+    window.__SB_QF_STEP3_TRACE__ = [];
+    const trace = (msg) => { window.__SB_QF_STEP3_TRACE__.push(msg); };
+    trace('enter');
+
     const dialogState = () => {
       const t = document.body ? document.body.innerText : '';
       if (t.includes('חתימה דיגיטלית')) return 'DIALOG';
-      if (t.includes('שמרנו את המשימה שלך')) return 'SAVED';
+      const hasVisibleCanvas = Array.from(document.querySelectorAll('.MuiDialog-root canvas, [role="dialog"] canvas, .MuiModal-root canvas'))
+        .some(c => !c.closest('#sb-qf-host') && isVisible(c) && c.getBoundingClientRect().width > 20);
+      if (hasVisibleCanvas) return 'DIALOG';
+      if (hasVisibleText('שמרנו את המשימה שלך')) return 'SAVED';
       return null;
     };
-    if (dialogState()) return dialogState();
+    const immediateInit = dialogState();
+    if (immediateInit) {
+      trace('init:' + immediateInit);
+      return immediateInit;
+    }
 
     const findAck = () => {
-      const list = Array.from(document.querySelectorAll('p, span, label'))
-        .filter(el => !el.closest('#sb-qf-host') && el.children.length === 0 && el.textContent.trim().startsWith('קראתי והבנתי'));
-      return list.find(isVisible) || list[list.length - 1] || null;
+      const all = Array.from(document.querySelectorAll('p, span, label, div'))
+        .filter(el => !el.closest('#sb-qf-host') && el.children.length <= 2 && el.textContent.trim().includes('קראתי והבנתי'));
+      const rendered = all.filter(el => el.getClientRects().length > 0);
+      const list = rendered.length ? rendered : all;
+      list.sort((a, b) => a.children.length - b.children.length || a.textContent.length - b.textContent.length);
+      return list.find(isVisible) || list[0] || null;
     };
     const findCb = () => {
       const p = findAck();
       let cur = p && p.parentElement;
-      for (let i = 0; cur && i < 4; i++, cur = cur.parentElement) {
+      for (let i = 0; cur && i < 5; i++, cur = cur.parentElement) {
         const cb = cur.querySelector('input[type="checkbox"]');
         if (cb) return cb;
       }
-      return null;
+      return Array.from(document.querySelectorAll('input[type="checkbox"]')).find(c => !c.closest('#sb-qf-host') && isVisible(c)) || null;
     };
     const findCont = () => {
-      const btns = Array.from(document.querySelectorAll('button#continue, button[id="continue"], button[aria-label="continue"]'))
-        .filter(b => !b.closest('#sb-qf-host') && !b.disabled);
+      const btns = Array.from(document.querySelectorAll('button#continue, button[id="continue"], button[aria-label="continue"], button'))
+        .filter(b => !b.closest('#sb-qf-host') && !b.disabled && (b.id === 'continue' || /המשך|חתימה/.test(b.textContent)));
       return btns.find(isVisible) || null;
     };
-    const fakeEv = (target) => ({ preventDefault() {}, stopPropagation() {}, target: target || { checked: true }, currentTarget: target });
-    const callReact = (el, name, ev) => {
+    const scrollAckIntoView = (el) => {
+      if (!el) return;
+      try {
+        let a = el.parentElement;
+        while (a && a !== document.documentElement) {
+          if (a.scrollHeight > a.clientHeight + 4) {
+            a.scrollTop = a.scrollHeight;
+            a.dispatchEvent(new Event('scroll', { bubbles: true }));
+          }
+          a = a.parentElement;
+        }
+        window.scrollTo(0, document.documentElement.scrollHeight);
+        el.scrollIntoView({ behavior: 'instant', block: 'center' });
+      } catch (_) {}
+    };
+    const fakeNodeEv = (target) => ({ preventDefault() {}, stopPropagation() {}, target, currentTarget: target });
+    const fakeCheckedEv = (target) => ({
+      preventDefault() {},
+      stopPropagation() {},
+      target: { checked: true, value: 'on', type: 'checkbox', name: target && target.name, id: target && target.id },
+      currentTarget: target
+    });
+    const callReact = (el, name, ev, extraArg) => {
       const rp = getReactProps(el);
-      if (rp && typeof rp[name] === 'function') { rp[name](ev); return true; }
+      if (rp && typeof rp[name] === 'function') {
+        try {
+          if (extraArg !== undefined) rp[name](ev, extraArg);
+          else rp[name](ev);
+          return true;
+        } catch (e) {
+          trace('reactErr:' + String((e && e.message) || e).slice(0, 28));
+          return false;
+        }
+      }
       return false;
     };
 
-    // Wait for Step 3 content to mount after the swipe animation
-    await waitForCondition(() => findAck() || findCont(), 5000, 120);
-    const anchor = findAck() || findCont();
-    if (anchor) { try { anchor.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch (_) {} }
-    await delay(250);
+    // Wait specifically for Step 3 checkbox/ack to mount (not Step 1/2's #continue button)
+    await waitForCondition(() => findAck() || findCb(), 5000, 120);
+    // Wait for horizontal Swipper transition to bring the anchor inside the viewport
+    await waitForCondition(() => {
+      const a = findAck() || findCb();
+      if (!a) return false;
+      const r = a.getBoundingClientRect();
+      return r.width > 1 && r.right > 4 && r.left < window.innerWidth - 4;
+    }, 1500, 100);
 
-    const strategies = [
-      () => { const p = findAck(); return p && callReact(p, 'onClick', fakeEv(p)); },
-      () => { const cb = findCb(); return cb && callReact(cb, 'onChange', fakeEv(cb)); },
-      () => { const cb = findCb(); if (cb) { cb.click(); return true; } return false; },
-      () => { const p = findAck(); if (p) { robustClick(p); return true; } return false; },
-      () => { const b = findCont(); if (b) { if (!callReact(b, 'onClick', fakeEv(b))) robustClick(b); return true; } return false; }
-    ];
+    const anchor = findAck() || findCb();
+    trace('mounted:ack=' + Boolean(findAck()) + ',cb=' + Boolean(findCb()));
+    scrollAckIntoView(anchor);
+    await delay(350);
 
-    for (let round = 0; round < 2; round++) {
-      for (const s of strategies) {
-        let did = false;
-        try { did = s(); } catch (_) {}
-        if (!did) continue;
-        const res = await waitForCondition(dialogState, 1500, 100);
-        if (res) return res;
+    for (let round = 0; round < 3; round++) {
+      const immediate = dialogState();
+      if (immediate) {
+        trace('r' + round + ':immediate:' + immediate);
+        return immediate;
       }
-      await delay(600);
+
+      const p = findAck();
+      let cb = findCb();
+      scrollAckIntoView(p || cb);
+
+      // Strategy 1: React onClick on ack element or up to 2 parents
+      if (p && (!cb || !cb.checked || round === 0)) {
+        let node = p;
+        for (let lvl = 0; lvl < 3 && node; lvl++, node = node.parentElement) {
+          if (callReact(node, 'onClick', fakeNodeEv(node))) {
+            trace('r' + round + ':s1:lvl' + lvl);
+            const res1 = await waitForCondition(dialogState, 800, 100);
+            if (res1) return res1;
+          }
+        }
+      }
+
+      // Strategy 2: React onChange(ev, true) on checkbox or its MUI wrapper
+      cb = findCb();
+      if (cb && !cb.checked) {
+        if (callReact(cb, 'onChange', fakeCheckedEv(cb), true)) {
+          trace('r' + round + ':s2:cbOnChange');
+          const res2a = await waitForCondition(dialogState, 800, 100);
+          if (res2a) return res2a;
+        }
+        cb = findCb();
+        if (cb && !cb.checked) {
+          const wrap = cb.closest('.MuiCheckbox-root, .MuiFormControlLabel-root, label');
+          if (wrap) {
+            const calledWrap = callReact(wrap, 'onChange', fakeCheckedEv(wrap), true) || callReact(wrap, 'onClick', fakeNodeEv(wrap));
+            if (calledWrap) {
+              trace('r' + round + ':s2:wrapReact');
+              const res2b = await waitForCondition(dialogState, 800, 100);
+              if (res2b) return res2b;
+            }
+          }
+        }
+      }
+
+      // Strategy 3: Native click on checkbox / MUI wrapper
+      cb = findCb();
+      if (cb && !cb.checked) {
+        try { cb.click(); } catch (_) {}
+        trace('r' + round + ':s3:cbClick');
+        await delay(300);
+        const res3a = await waitForCondition(dialogState, 800, 100);
+        if (res3a) return res3a;
+        cb = findCb();
+        if (cb && !cb.checked) {
+          const wrap = cb.closest('.MuiCheckbox-root, .MuiButtonBase-root, label') || cb;
+          robustClick(wrap);
+          trace('r' + round + ':s3:wrapClick');
+          const res3b = await waitForCondition(dialogState, 800, 100);
+          if (res3b) return res3b;
+        }
+      }
+
+      // Strategy 4: Native robustClick on ack text
+      cb = findCb();
+      if (p && (!cb || !cb.checked)) {
+        robustClick(p);
+        trace('r' + round + ':s4:pRobustClick');
+        const res4 = await waitForCondition(dialogState, 800, 100);
+        if (res4) return res4;
+      }
+
+      // Strategy 5: Strictly visible Step 3 Continue button
+      const cont = findCont();
+      if (cont && !cont.disabled) {
+        if (!callReact(cont, 'onClick', fakeNodeEv(cont))) {
+          robustClick(cont);
+        }
+        trace('r' + round + ':s5:cont');
+        const res5 = await waitForCondition(dialogState, 800, 100);
+        if (res5) return res5;
+      }
+
+      await delay(400);
     }
+    trace('done:null');
     return null;
   }
 
   async function executeStep3OnPage() {
+    apTrace('step3:enter');
     await delay(200);
-    const bodyNow = document.body ? document.body.innerText : '';
-    if (bodyNow.includes('שמרנו את המשימה שלך')) {
+    if (hasVisibleText('שמרנו את המשימה שלך')) {
+      apTrace('step3:savedEarly');
       showToast('✓ הכרטיס נשמר בעמוד "עדכונים" (ממתין לחתימת הנהג)');
       return true;
     }
@@ -2228,11 +3162,17 @@
       // In MissionSignature.js (Ze):
       // - If !requiresBriefingType: <p onClick={m}>קראתי והבנתי את ההנחיות.</p> checks the box AND sets open=true!
       // - If requiresBriefingType: button#continue ("המשך") has onClick={h} which sets open=true!
+      apTrace('step3:callingOpenSign');
       const dialogState = await openSignDialogOnStep3();
+      apTrace('step3:dialogState=' + String(dialogState));
 
       if (dialogState === 'SAVED') {
         showToast('✓ הכרטיס נשמר בעמוד "עדכונים" (ממתין לחתימת הנהג)');
         return true;
+      }
+      if (!dialogState) {
+        showToast('לא הצלחתי לפתוח את חלון החתימה אוטומטית — סמן "קראתי והבנתי" ידנית');
+        return false;
       }
 
       if (cleanOdo) {
@@ -2316,8 +3256,9 @@
   // 5C. Auto-Signature: replays the user's OWN saved signature on SmartBase's
   //     "חתימה דיגיטלית" canvas (signature_pad) and optionally presses "שמירה"
   // ---------------------------------------------------------------------------
-  function replaySignatureOnCanvas(canvas, strokes, mode) {
+  async function replaySignatureOnCanvas(canvas, strokes, mode) {
     try { canvas.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch (_) {}
+    await delay(60);
     const r = canvas.getBoundingClientRect();
     const pad = 0.1;
     const toXY = p => [
@@ -2343,14 +3284,40 @@
     };
     for (const stroke of strokes) {
       if (!Array.isArray(stroke) || stroke.length === 0) continue;
-      const [x0, y0] = toXY(stroke[0]);
-      fire('down', x0, y0, 1);
-      for (let i = 1; i < stroke.length; i++) {
-        const [x, y] = toXY(stroke[i]);
-        fire('move', x, y, 1);
+      const rawPts = stroke.map(toXY);
+      let pts = [rawPts[0]];
+      let lastX = rawPts[0][0];
+      let lastY = rawPts[0][1];
+      for (let i = 1; i < rawPts.length - 1; i++) {
+        const [px, py] = rawPts[i];
+        if (Math.hypot(px - lastX, py - lastY) >= 4) {
+          pts.push([px, py]);
+          lastX = px;
+          lastY = py;
+        }
       }
-      const [xl, yl] = toXY(stroke[stroke.length - 1]);
+      if (rawPts.length > 1) pts.push(rawPts[rawPts.length - 1]);
+      if (pts.length > 22) {
+        const sampled = [pts[0]];
+        const step = (pts.length - 1) / 21;
+        for (let k = 1; k < 21; k++) {
+          sampled.push(pts[Math.round(k * step)]);
+        }
+        sampled.push(pts[pts.length - 1]);
+        pts = sampled;
+      }
+
+      const [x0, y0] = pts[0];
+      fire('down', x0, y0, 1);
+      await delay(20);
+      for (let i = 1; i < pts.length; i++) {
+        const [x, y] = pts[i];
+        fire('move', x, y, 1);
+        await delay(20);
+      }
+      const [xl, yl] = pts[pts.length - 1];
       fire('up', xl, yl, 0);
+      await delay(25);
     }
   }
 
@@ -2379,13 +3346,13 @@
       return false;
     }
 
-    replaySignatureOnCanvas(canvas, strokes, 'pointer');
+    await replaySignatureOnCanvas(canvas, strokes, 'pointer');
     await delay(300);
 
     let saveBtn = findSignDialogSaveButton();
     if (saveBtn && saveBtn.disabled) {
       // Older signature_pad builds listen to mouse events only
-      replaySignatureOnCanvas(canvas, strokes, 'mouse');
+      await replaySignatureOnCanvas(canvas, strokes, 'mouse');
       await delay(300);
       saveBtn = findSignDialogSaveButton();
     }
@@ -2395,20 +3362,911 @@
       return false;
     }
 
+    if (isSandboxMode()) {
+      highlightPageEl(saveBtn);
+      showToast('🛡️ מצב בדיקה: נחתם בהצלחה! נעצר לפני שליחה לשרת.');
+      return true;
+    }
+
     if (appData.autoSaveSign) {
-      const rp = getReactProps(saveBtn);
-      if (rp && typeof rp.onClick === 'function') {
-        rp.onClick({ preventDefault() {}, stopPropagation() {} });
-      } else {
-        robustClick(saveBtn);
-      }
+      safeReactClick(saveBtn);
       showToast('✓ הכרטיס נחתם ונשמר — נסיעה טובה!');
+      if (appData.autoOpenTicketAfterSave !== false) {
+        postSubmitOpenPendingTicket().catch(() => {});
+      }
       return true;
     }
 
     highlightPageEl(saveBtn);
     showToast('✓ מולא ונחתם — לחץ "שמירה" לסיום');
     return true;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 5D. Post-Ticket Auto-Flow, Crew WhatsApp Share, 10s Watcher & Live Trip HUD
+  // ---------------------------------------------------------------------------
+  function getSignWatchState() {
+    try {
+      const raw = storageGet(SIGN_WATCH_KEY);
+      const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      return parsed && typeof parsed === 'object' ? parsed : { active: false };
+    } catch (_) {
+      return { active: false };
+    }
+  }
+
+  function setSignWatchState(state) {
+    try {
+      storageSet(SIGN_WATCH_KEY, JSON.stringify(state || { active: false }));
+    } catch (_) {}
+  }
+
+  function isYesArrivedText(txt) {
+    return /כן[,]?\s*הגעתי/.test(String(txt || '').trim());
+  }
+
+  function isExactYesArrivedText(txt) {
+    return /^כן[,]?\s*הגעתי[!.]?$/.test(String(txt || '').trim());
+  }
+
+  function isDisplayedInDom(el) {
+    if (!el || el.nodeType !== 1 || el.closest('#sb-qf-host')) return false;
+    if (el.closest('[aria-hidden="true"], [hidden]')) return false;
+    const st = window.getComputedStyle(el);
+    if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) === 0) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 1 && r.height > 1;
+  }
+
+  function findYesArrivedButton() {
+    const interactive = Array.from(document.querySelectorAll('button, [role="button"], a'))
+      .filter(el => !el.closest('#sb-qf-host') && isVisible(el));
+    let match = interactive.find(el => isExactYesArrivedText(el.textContent)) ||
+                interactive.find(el => isYesArrivedText(el.textContent));
+    if (match) return match;
+
+    const textEls = Array.from(document.querySelectorAll('span, p, div'))
+      .filter(el => !el.closest('#sb-qf-host') && el.children.length <= 4 && isVisible(el));
+    match = textEls.find(el => isExactYesArrivedText(el.textContent));
+    if (match) return match;
+
+    // Fallback for elements scrolled below the fold at the bottom of the ticket page
+    const offscreen = Array.from(document.querySelectorAll('button, [role="button"], a, span, p, div'))
+      .filter(el => el.children.length <= 4 && isDisplayedInDom(el));
+    return offscreen.find(el => isExactYesArrivedText(el.textContent)) || null;
+  }
+
+  function detectRequestsListTicketState() {
+    const onList = location.hash.includes('/home/requests') || (hasVisibleText('עדכונים') && !extractOpenTicketMeta().isTicketPage);
+    if (!onList) return { onList: false, hasYesArrived: false, hasPending: false, route: '', ticketId: '' };
+
+    const yesBtn = findYesArrivedButton();
+    let route = '';
+    let ticketId = '';
+    if (yesBtn) {
+      let card = yesBtn.parentElement;
+      for (let d = 0; card && d < 6; d++, card = card.parentElement) {
+        const t = card.innerText || card.textContent || '';
+        if (t.includes('נסיעה') && t.length < 500) {
+          const idM = t.match(/נסיעה\s*(\d{4,10})/);
+          const rtM = t.match(/מסלול הנסיעה\s*[-–:]\s*([^\n]+)/);
+          if (idM) ticketId = idM[1];
+          if (rtM) route = rtM[1].trim();
+          break;
+        }
+      }
+    }
+    const bodyTxt = document.body ? document.body.innerText : '';
+    const hasPending = bodyTxt.includes('בהמתנה') || bodyTxt.includes('מחכה לחתימה');
+    return { onList: true, hasYesArrived: Boolean(yesBtn), hasPending, route, ticketId };
+  }
+
+  function findFirstPendingTicketCard() {
+    const allEls = Array.from(document.querySelectorAll('[data-sim-ticket-card], .MuiCard-root, .MuiPaper-root, [role="button"], div, li'))
+      .filter(el => {
+        if (el.closest('#sb-qf-host') || !isVisible(el)) return false;
+        const t = el.textContent || '';
+        if (!t.includes('נסיעה') && !t.includes('מסלול')) return false;
+        const hasStatus = t.includes('בהמתנה') || t.includes('ממתינה לאישור') || t.includes('מחכה לחתימה');
+        if (!hasStatus) return false;
+        const r = el.getBoundingClientRect();
+        return r.height >= 60 && r.height <= 420 && r.width >= 200;
+      });
+
+    if (allEls.length === 0) return null;
+    // Prefer direct simulator card or smallest MuiCard/MuiPaper/container matching a single card
+    const singleCards = allEls.filter(el => {
+      const count = (el.textContent.match(/נסיעה\s+\d+/g) || []).length;
+      return count <= 1;
+    });
+    const pool = singleCards.length > 0 ? singleCards : allEls;
+    pool.sort((a, b) => {
+      const topDiff = a.getBoundingClientRect().top - b.getBoundingClientRect().top;
+      if (Math.abs(topDiff) > 20) return topDiff;
+      return a.textContent.length - b.textContent.length;
+    });
+    return pool[0] || null;
+  }
+
+  async function postSubmitOpenPendingTicket() {
+    showToast('⏳ ממתין לאישור פתיחת הכרטיס...');
+
+    // 1. Click "אישור" / "המשך" / "לעמוד הפעולות שלי" on post-submit confirmation popup if shown
+    const confirmBtn = await waitForCondition(() => {
+      const bodyTxt = document.body ? document.body.innerText : '';
+      if (bodyTxt.includes('משהו השתבש')) return null;
+      const dialogs = Array.from(document.querySelectorAll('.MuiDialog-root, [role="dialog"], #opened-confirm-modal'))
+        .filter(d => !d.closest('#sb-qf-host') && isVisible(d));
+      for (const dlg of dialogs) {
+        const txt = dlg.textContent || '';
+        if (txt.includes('נפתח') || txt.includes('שמרנו') || txt.includes('הצלחה') || txt.includes('עדכונים')) {
+          const btn = Array.from(dlg.querySelectorAll('button')).find(b => isVisible(b) && /אישור|המשך|סגור|לעדכונים|אוקיי|לעמוד הפעולות שלי/.test(b.textContent));
+          if (btn) return btn;
+        }
+      }
+      const allBtns = Array.from(document.querySelectorAll('button')).filter(b => !b.closest('#sb-qf-host') && isVisible(b));
+      if (bodyTxt.includes('שמרנו את המשימה') || bodyTxt.includes('הכרטיס נפתח') || bodyTxt.includes('הצלחה')) {
+        return allBtns.find(b => /^(אישור|המשך|לעדכונים|סגור|לעמוד הפעולות שלי)$/.test(b.textContent.trim())) || null;
+      }
+      return null;
+    }, 6500, 150);
+
+    if (confirmBtn) {
+      safeReactClick(confirmBtn);
+      await delay(350);
+    }
+
+    // 2. Wait for "עדכונים" list (or jump to #/home/requests if still stuck)
+    let onList = await waitForCondition(() => {
+      return Boolean(findFirstPendingTicketCard()) || hasVisibleText('עדכונים') || location.hash.includes('/home/requests');
+    }, 4500, 150);
+
+    if (!onList && (location.hostname.includes('smartbase') || location.hash.startsWith('#/'))) {
+      window.location.hash = '#/home/requests';
+      onList = await waitForCondition(() => Boolean(findFirstPendingTicketCard()) || hasVisibleText('עדכונים'), 4500, 150);
+    }
+
+    // 3. Click first card marked "בהמתנה"
+    const pendingCard = await waitForCondition(findFirstPendingTicketCard, 5500, 160);
+    if (!pendingCard) {
+      if (/smartbase\.digital\.idf\.il/i.test(location.hostname) &&
+          window.AndroidTrip &&
+          typeof window.AndroidTrip.startSignWatch === 'function') {
+        const listInfo = detectRequestsListTicketState();
+        startPendingSignWatcher({
+          ticketId: window.__SB_QF_LAST_CREATED_TICKET_ID__ || listInfo.ticketId || '',
+          plate: extState.selectedVehiclePlate || '',
+          route: listInfo.route || ((extState.quickOrigin && extState.quickDest) ? `${extState.quickOrigin} ◄ ${extState.quickDest}` : 'כרטיס עבודה'),
+          startOdo: Number((extState.quickOdometer || '0').replace(/\D/g, '') || 0),
+          ticketUrl: window.__SB_QF_LAST_CREATED_TICKET_ID__
+            ? `${location.origin}/#/task/${window.__SB_QF_LAST_CREATED_TICKET_ID__}`
+            : `${location.origin}/#/home/requests`
+        });
+        return true;
+      }
+      showToast('לא נמצא כרטיס "בהמתנה" ברשימה — פתח ידנית למעקב');
+      return false;
+    }
+
+    highlightPageEl(pendingCard);
+    await delay(180);
+    safeReactClick(pendingCard);
+
+    // 4. Wait for ticket detail screen & start sign watcher
+    const arrivedDetail = await waitForCondition(() => {
+      const txt = document.body ? document.body.innerText : '';
+      return txt.includes('צוות משימה') || txt.includes('סטטוס הבקשה') || txt.includes('פרטי הרכב');
+    }, 5500, 160);
+
+    if (arrivedDetail) {
+      await delay(250);
+      startPendingSignWatcher();
+      return true;
+    }
+    return false;
+  }
+
+  function extractOpenTicketMeta() {
+    const txt = document.body ? document.body.innerText : '';
+    const isTicketPage = txt.includes('צוות משימה') || txt.includes('סטטוס הבקשה') || txt.includes('פרטי הרכב');
+    if (!isTicketPage) {
+      return { isTicketPage: false, isFinished: false, hasYesArrived: false, isPending: false, route: '', plate: '', startOdo: 0, ticketId: '' };
+    }
+    const yesBtn = findYesArrivedButton();
+    const hasEndOdoText = /ק"מ סופי\s*\d+/.test(txt);
+    const hasPendingBadge = txt.includes('מחכה לחתימה') || txt.includes('טרם נחתם') || txt.includes('בהמתנה') || (txt.includes('ממתינה לאישור') && !yesBtn && !hasEndOdoText);
+    const isFinished = hasEndOdoText || (!yesBtn && !hasPendingBadge && /סיום\s*\d{1,2}:\d{2}/.test(txt));
+
+    const headerEl = Array.from(document.querySelectorAll('h1, h2, header'))
+      .find(el => !el.closest('#sb-qf-host') && isVisible(el) && el.textContent.includes('נסיעה ל'));
+    const titleMatch = headerEl ? headerEl.textContent.match(/נסיעה ל([^\n]+)/) : null;
+    const plateMatch = txt.match(/מספר רכב\s*צ?-?\s*(\d{4,9})/);
+    const odoStartMatch = txt.match(/ק"מ התחלתי\s*(\d{1,7})/);
+    const idMatch = txt.match(/מס['״]?\s*נסיעה\s*(\d{4,10})/);
+
+    return {
+      isTicketPage: true,
+      isFinished,
+      hasYesArrived: Boolean(yesBtn),
+      isPending: hasPendingBadge && !yesBtn && !isFinished,
+      route: titleMatch ? `נסיעה ל${titleMatch[1].trim()}` : (extState.quickOrigin && extState.quickDest ? `${extState.quickOrigin} ◄ ${extState.quickDest}` : 'כרטיס עבודה'),
+      plate: plateMatch ? plateMatch[1] : (extState.selectedVehiclePlate || ''),
+      startOdo: odoStartMatch ? Number(odoStartMatch[1]) : Number((extState.quickOdometer || '0').replace(/\D/g, '') || 0),
+      ticketId: idMatch ? idMatch[1] : ''
+    };
+  }
+
+  function scanFiberForPhone(el) {
+    try {
+      let f = getReactFiber(el);
+      for (let d = 0; f && d < 14; d++, f = f.return) {
+        const objs = [f.memoizedProps, f.memoizedState];
+        for (const obj of objs) {
+          if (!obj || typeof obj !== 'object') continue;
+          const json = JSON.stringify(obj, (k, v) => (k === 'children' || k === 'return' || k === 'stateNode' || typeof v === 'function') ? undefined : v);
+          if (json) {
+            const m = json.match(/(?:\+?972|0)5\d[\s-]?\d{3}[\s-]?\d{4}/);
+            if (m) {
+              const p = normalizeIlPhone(m[0]);
+              if (p) return p;
+            }
+          }
+        }
+      }
+    } catch (_) {}
+    return '';
+  }
+
+  function extractCrewFromOpenTicket() {
+    const roles = ['נהג', 'מפקד משלח', 'מפקד משימה', 'מפקד לילה'];
+    const crew = [];
+
+    const addOrMergeMember = (name, role, phone) => {
+      const cleanName = String(name || role || 'חבר צוות').replace(/\s+/g, ' ').trim();
+      const cleanRole = String(role || 'צוות').trim();
+      const cleanPhone = String(phone || '').trim();
+
+      if (cleanPhone) {
+        const byPhone = crew.find(c => c.phone === cleanPhone);
+        if (byPhone) {
+          if (cleanRole && !byPhone.role.includes(cleanRole)) {
+            byPhone.role = byPhone.role ? `${byPhone.role}, ${cleanRole}` : cleanRole;
+          }
+          if ((!byPhone.name || roles.includes(byPhone.name)) && cleanName && !roles.includes(cleanName)) {
+            byPhone.name = cleanName;
+          }
+          return;
+        }
+      }
+      const dup = crew.find(c => c.name === cleanName && c.role === cleanRole);
+      if (!dup) crew.push({ name: cleanName, role: cleanRole, phone: cleanPhone });
+    };
+
+    // 1. Primary strategy: anchor directly on <a href="tel:..."> (handles tel://050... and off-screen rows!)
+    const telLinks = Array.from(document.querySelectorAll('a[href^="tel:"]'))
+      .filter(a => !a.closest('#sb-qf-host'));
+
+    for (const telLink of telLinks) {
+      const phone = normalizeIlPhone(telLink.getAttribute('href').replace(/^tel:/i, ''));
+      let row = telLink.parentElement;
+      let bestRow = row;
+      for (let d = 0; d < 6 && row && row !== document.body; d++) {
+        const linkCount = row.querySelectorAll('a[href^="tel:"]').length;
+        const rowTxt = (row.textContent || '').trim();
+        if (linkCount > 1 || rowTxt.length >= 260) break;
+        if (/[\u0590-\u05FF]/.test(rowTxt)) bestRow = row;
+        if (roles.some(r => rowTxt.includes(r))) break;
+        row = row.parentElement;
+      }
+      if (!bestRow) continue;
+
+      const lines = (bestRow.innerText || bestRow.textContent || '')
+        .split(/[\r\n]+/)
+        .map(s => s.replace(/\s+/g, ' ').trim())
+        .filter(t => t.length >= 2 && t.length <= 60 && !t.includes('ענ"א') && !t.includes('ק"מ') && !/^\+?\d[\d\s-]{6,}$/.test(t));
+
+      const role = lines.find(t => roles.includes(t)) || lines.find(t => roles.some(r => t === r || t.includes(r))) || 'צוות';
+      const name = lines.find(t => /[\u0590-\u05FF]/.test(t) && !roles.includes(t)) || role;
+      addOrMergeMember(name, role, phone);
+    }
+
+    if (crew.length > 0) return crew;
+
+    // 2. Fallback: walk role labels using isDisplayedInDom (works even below the fold)
+    const roleNodes = Array.from(document.querySelectorAll('*'))
+      .filter(el => isDisplayedInDom(el) && el.children.length === 0 && roles.includes(el.textContent.trim()));
+
+    for (const rNode of roleNodes) {
+      const role = rNode.textContent.trim();
+      let row = rNode.parentElement;
+      for (let i = 0; i < 4 && row; i++) {
+        const rect = row.getBoundingClientRect();
+        if (rect.height >= 42 && rect.height <= 160 && (row.querySelector('a[href^="tel:"], svg, button') || i >= 2)) {
+          break;
+        }
+        row = row.parentElement;
+      }
+      if (!row) row = rNode.parentElement;
+      if (!row) continue;
+
+      let name = '';
+      if (rNode.previousElementSibling && isDisplayedInDom(rNode.previousElementSibling)) {
+        name = rNode.previousElementSibling.textContent.trim();
+      }
+      if (!name) {
+        const texts = Array.from(row.querySelectorAll('*'))
+          .filter(c => c !== rNode && c.children.length === 0 && isDisplayedInDom(c))
+          .map(c => c.textContent.trim())
+          .filter(t => t.length >= 2 && t.length <= 40 && /[\u0590-\u05FF]/.test(t) && !roles.includes(t) && !t.includes('ענ"א') && !t.includes('ק"מ'));
+        if (texts.length > 0) name = texts[0];
+      }
+      if (!name) name = role;
+
+      let phone = '';
+      const telLink = row.querySelector('a[href^="tel:"]');
+      if (telLink) phone = normalizeIlPhone(telLink.getAttribute('href').replace(/^tel:/i, ''));
+      if (!phone) phone = scanFiberForPhone(row);
+      if (!phone && window.__SB_QF_PHONE_CACHE__) {
+        phone = window.__SB_QF_PHONE_CACHE__[name.replace(/\s+/g, ' ').trim()] || '';
+      }
+      addOrMergeMember(name, role, phone);
+    }
+    return crew;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 5E. Live Trip Tracking (Android Foreground Service + Browser GPS Fallback)
+  // ---------------------------------------------------------------------------
+  let browserGeoWatchId = null;
+  let browserIdleTimer = null;
+
+  function haversineMeters(lat1, lon1, lat2, lon2) {
+    const R = 6371000;
+    const toRad = d => (d * Math.PI) / 180;
+    const dLat = toRad(lat2 - lat1);
+    const dLon = toRad(lon2 - lon1);
+    const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  }
+
+  function loadBrowserTrip() {
+    try {
+      const raw = storageGet(BROWSER_TRIP_KEY);
+      const p = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      return p && typeof p === 'object' ? p : { active: false };
+    } catch (_) {
+      return { active: false };
+    }
+  }
+
+  function saveBrowserTrip(t) {
+    try { storageSet(BROWSER_TRIP_KEY, JSON.stringify(t || { active: false })); } catch (_) {}
+  }
+
+  function playChime() {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      const ctx = new Ctx();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(880, ctx.currentTime);
+      osc.frequency.setValueAtTime(1174, ctx.currentTime + 0.12);
+      gain.gain.setValueAtTime(0.14, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.45);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.46);
+    } catch (_) {}
+  }
+
+  function getLiveTripState() {
+    if (window.AndroidTrip && typeof window.AndroidTrip.getTripState === 'function') {
+      try {
+        return JSON.parse(window.AndroidTrip.getTripState());
+      } catch (_) {}
+    }
+    const bt = loadBrowserTrip();
+    if (!bt.active) return { active: false };
+    const now = Date.now();
+    const km = (bt.totalMeters || 0) / 1000;
+    const startOdo = Number(bt.startOdo || 0);
+    return {
+      active: true,
+      startTimeMs: bt.startTimeMs || now,
+      elapsedSec: Math.max(0, Math.floor((now - (bt.startTimeMs || now)) / 1000)),
+      gpsKm: Math.round(km * 10) / 10,
+      startOdo,
+      estimatedOdo: startOdo > 0 ? startOdo + Math.round(km) : 0,
+      idleMinutes: Math.max(0, Math.floor((now - (bt.lastMoveMs || now)) / 60000)),
+      idleAlertShown: Boolean(bt.idleAlertShown),
+      route: bt.route || '',
+      plate: bt.plate || '',
+      ticketUrl: bt.ticketUrl || ''
+    };
+  }
+
+  function startBrowserTripWatcher() {
+    if (browserGeoWatchId === null && navigator.geolocation) {
+      try {
+        browserGeoWatchId = navigator.geolocation.watchPosition(pos => {
+          const bt = loadBrowserTrip();
+          if (!bt.active) return;
+          const c = pos.coords;
+          if (c.accuracy && c.accuracy > 35) return;
+          if (bt.lastLat == null) {
+            bt.lastLat = c.latitude;
+            bt.lastLng = c.longitude;
+            saveBrowserTrip(bt);
+            return;
+          }
+          const d = haversineMeters(bt.lastLat, bt.lastLng, c.latitude, c.longitude);
+          if (d > 1500 || d < 12) return;
+          bt.totalMeters = (bt.totalMeters || 0) + d;
+          bt.lastLat = c.latitude;
+          bt.lastLng = c.longitude;
+          if (d >= 50) {
+            bt.lastMoveMs = Date.now();
+            bt.idleAlertShown = false;
+          }
+          saveBrowserTrip(bt);
+        }, () => {}, { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 });
+      } catch (_) {}
+    }
+    if (!browserIdleTimer) {
+      browserIdleTimer = setInterval(() => {
+        const bt = loadBrowserTrip();
+        if (!bt.active) return;
+        const now = Date.now();
+        if (now - (bt.lastMoveMs || now) >= 30 * 60 * 1000 && now >= (bt.snoozeUntilMs || 0) && !bt.idleAlertShown) {
+          bt.idleAlertShown = true;
+          saveBrowserTrip(bt);
+          playChime();
+          showToast('⏸️ עברו 30 דקות עצירה — מומלץ לסגור כרטיס!');
+        }
+      }, 15000);
+    }
+  }
+
+  function startLiveTripTracking(meta) {
+    const payload = {
+      route: meta.route || '',
+      plate: meta.plate || '',
+      startOdo: Number(meta.startOdo || 0),
+      ticketUrl: meta.ticketUrl || location.href,
+      ticketId: meta.ticketId || ''
+    };
+    if (window.AndroidTrip && typeof window.AndroidTrip.startTrip === 'function') {
+      window.AndroidTrip.startTrip(JSON.stringify(payload));
+    } else {
+      const now = Date.now();
+      saveBrowserTrip({
+        active: true,
+        startTimeMs: now,
+        lastMoveMs: now,
+        totalMeters: 0,
+        startOdo: payload.startOdo,
+        route: payload.route,
+        plate: payload.plate,
+        ticketUrl: payload.ticketUrl,
+        lastLat: null,
+        lastLng: null,
+        idleAlertShown: false,
+        snoozeUntilMs: 0
+      });
+      startBrowserTripWatcher();
+    }
+    renderTicketHud();
+  }
+
+  function stopLiveTripTracking() {
+    if (window.AndroidTrip && typeof window.AndroidTrip.stopTrip === 'function') {
+      window.AndroidTrip.stopTrip();
+    }
+    saveBrowserTrip({ active: false });
+    if (browserGeoWatchId !== null && navigator.geolocation) {
+      try { navigator.geolocation.clearWatch(browserGeoWatchId); } catch (_) {}
+      browserGeoWatchId = null;
+    }
+    if (browserIdleTimer) {
+      clearInterval(browserIdleTimer);
+      browserIdleTimer = null;
+    }
+    renderTicketHud();
+  }
+
+  window.__SB_QF_SIM_ADD_KM__ = function (km) {
+    const bt = loadBrowserTrip();
+    if (!bt.active) {
+      showToast('הפעל נסיעה ("כן הגעתי") לפני הוספת ק"מ');
+      return;
+    }
+    bt.totalMeters = (bt.totalMeters || 0) + Number(km || 0) * 1000;
+    bt.lastMoveMs = Date.now();
+    bt.idleAlertShown = false;
+    saveBrowserTrip(bt);
+    renderTicketHud();
+    showToast(`🛣️ נוספו +${km} ק"מ מדומים`);
+  };
+
+  window.__SB_QF_SIM_IDLE__ = function () {
+    const bt = loadBrowserTrip();
+    if (!bt.active) {
+      showToast('הפעל נסיעה ("כן הגעתי") לפני בדיקת עצירה');
+      return;
+    }
+    bt.idleAlertShown = true;
+    saveBrowserTrip(bt);
+    playChime();
+    showToast('⏸️ עברו 30 דקות עצירה — לסגור כרטיס?');
+    openQuickCloseModal();
+  };
+
+  function formatDurationMMSS(sec) {
+    const s = Math.max(0, Number(sec || 0));
+    const hrs = Math.floor(s / 3600);
+    const mins = Math.floor((s % 3600) / 60);
+    const secs = s % 60;
+    const pad = n => String(n).padStart(2, '0');
+    return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
+  }
+
+  async function executeQuickCloseOnPage(endOdo, targetUrl) {
+    const cleanEnd = String(endOdo || '').replace(/\D/g, '').slice(0, 6);
+    if (!cleanEnd) {
+      showToast('יש להזין ק"מ סופי');
+      return false;
+    }
+    if (targetUrl && location.href !== targetUrl && targetUrl.includes('#/')) {
+      const hashPart = targetUrl.slice(targetUrl.indexOf('#/'));
+      if (location.hash !== hashPart) {
+        location.hash = hashPart;
+        await delay(500);
+      }
+    }
+
+    const yesBtn = await waitForCondition(findYesArrivedButton, 4500, 150);
+    if (!yesBtn) {
+      showToast('פתח את מסך הכרטיס ולחץ "כן, הגעתי" להשלמת הסגירה');
+      return false;
+    }
+    try { yesBtn.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch (_) {}
+    await delay(150);
+    safeReactClick(yesBtn);
+
+    const endInput = await waitForCondition(() => {
+      const simEl = document.getElementById('input-end-odometer');
+      if (simEl && isVisible(simEl)) return simEl;
+      const dlg = Array.from(document.querySelectorAll('.MuiDialog-root, [role="dialog"]'))
+        .find(d => !d.closest('#sb-qf-host') && isVisible(d));
+      if (!dlg) return null;
+      return Array.from(dlg.querySelectorAll('input:not([type="hidden"]):not([type="checkbox"])')).find(isVisible) || null;
+    }, 4500, 140);
+
+    if (!endInput) {
+      showToast('נלחץ "כן, הגעתי" — השלם ק"מ סופי במסך');
+      return false;
+    }
+
+    const rpIn = getReactProps(endInput);
+    if (rpIn && typeof rpIn.onChange === 'function') {
+      try { rpIn.onChange({ target: { value: cleanEnd } }); } catch (_) {}
+    }
+    setNativeInputValue(endInput, cleanEnd);
+    await delay(200);
+
+    const dlgRoot = endInput.closest('.MuiDialog-root, [role="dialog"]') || document;
+    const dlgBtns = Array.from(dlgRoot.querySelectorAll('button'))
+      .filter(b => !b.closest('#sb-qf-host') && isVisible(b) && !b.disabled);
+    const confirmCloseBtn =
+      dlgBtns.find(b => /סיום נסיעה|סגירת כרטיס|סיום|שמירה|אישור|סגור|כן/.test(b.textContent.trim())) ||
+      (dlgBtns.filter(b => !/^(ביטול|סגור|✕|x)$/i.test(b.textContent.trim())).length === 1
+        ? dlgBtns.find(b => !/^(ביטול|סגור|✕|x)$/i.test(b.textContent.trim()))
+        : null);
+
+    if (confirmCloseBtn) {
+      safeReactClick(confirmCloseBtn);
+    }
+
+    const trip = getLiveTripState();
+    const plate = trip.plate || extractOpenTicketMeta().plate;
+    if (plate) {
+      if (!appData.lastOdometers) appData.lastOdometers = {};
+      appData.lastOdometers[plate] = cleanEnd;
+      saveData();
+    }
+    stopLiveTripTracking();
+    setSignWatchState({ active: false });
+    showToast(`✓ הכרטיס נסגר בהצלחה! (ק"מ סופי: ${cleanEnd})`);
+    return true;
+  }
+
+  function openQuickCloseModal(overrideOdo, overrideUrl) {
+    const trip = getLiveTripState();
+    const meta = extractOpenTicketMeta();
+    const startOdo = Number(trip.startOdo || meta.startOdo || 0);
+    const gpsKm = Number(trip.gpsKm || 0);
+    const estOdo = Number(overrideOdo || trip.estimatedOdo || (startOdo > 0 ? startOdo + Math.round(gpsKm) : 0));
+    const ticketUrl = overrideUrl || trip.ticketUrl || location.href;
+
+    closeModal.innerHTML = `
+      <div class="qf-modal-card">
+        <div class="row">
+          <h3 class="lbl" style="margin:0;font-size:15px;">🏁 סגירה מהירה של כרטיס עבודה</h3>
+          <button id="qf-close-cancel-x" type="button" class="icon-btn" style="width:32px;height:32px;">✕</button>
+        </div>
+        <div class="card accent" style="font-size:12px;gap:5px;">
+          <div><strong>ק"מ התחלתי:</strong> ${startOdo || 'לא זוהה'}</div>
+          <div><strong>מרחק GPS שנמדד:</strong> +${gpsKm.toFixed(1)} ק"מ</div>
+          <div><strong>זמן נסיעה:</strong> ${formatDurationMMSS(trip.elapsedSec || 0)}</div>
+        </div>
+        <div>
+          <label class="lbl" for="qf-close-odo">ק"מ סיום משוער (ניתן לתיקון לפי מד הרכב):</label>
+          <input id="qf-close-odo" class="input odo-big" type="text" inputmode="numeric" value="${estOdo > 0 ? escapeHtml(String(estOdo)) : ''}" placeholder="הזן ק&quot;מ סיום" />
+        </div>
+        <button id="qf-close-confirm" type="button" class="run-btn">✓ סגור כרטיס עכשיו</button>
+        <div class="grid-2">
+          <button id="qf-close-stop-only" type="button" class="sm-btn" style="width:100%;">⏹️ הפסק מעקב בלבד</button>
+          <button id="qf-close-dismiss" type="button" class="sm-btn" style="width:100%;">ביטול</button>
+        </div>
+      </div>
+    `;
+    closeModal.classList.add('open');
+
+    const closePopup = () => closeModal.classList.remove('open');
+    closeModal.querySelector('#qf-close-cancel-x').addEventListener('click', closePopup);
+    closeModal.querySelector('#qf-close-dismiss').addEventListener('click', closePopup);
+    closeModal.addEventListener('click', e => { if (e.target === closeModal) closePopup(); });
+
+    closeModal.querySelector('#qf-close-stop-only').addEventListener('click', () => {
+      stopLiveTripTracking();
+      closePopup();
+      showToast('מעקב הנסיעה הופסק');
+    });
+
+    closeModal.querySelector('#qf-close-confirm').addEventListener('click', async () => {
+      const val = closeModal.querySelector('#qf-close-odo').value.replace(/\D/g, '');
+      if (!val) { showToast('הזן ק"מ סיום'); return; }
+      closePopup();
+      await executeQuickCloseOnPage(val, ticketUrl);
+    });
+  }
+
+  window.__SMARTBASE_QUICK_CLOSE__ = function (estOdo, ticketUrl) {
+    openQuickCloseModal(estOdo, ticketUrl);
+  };
+
+  // ---------------------------------------------------------------------------
+  // 5F. Background Sign Watcher (Native Android Service + Browser 10s Fallback) & Live Trip HUD
+  // ---------------------------------------------------------------------------
+  let signWatchCountdown = 10;
+  let allSignedNotifiedForUrl = '';
+
+  function getNativeSignWatchState() {
+    try {
+      if (/smartbase\.digital\.idf\.il/i.test(location.hostname) &&
+          window.AndroidTrip &&
+          typeof window.AndroidTrip.getSignWatchState === 'function') {
+        const parsed = JSON.parse(window.AndroidTrip.getSignWatchState());
+        return parsed && typeof parsed === 'object' ? parsed : { active: false };
+      }
+    } catch (_) {}
+    return { active: false };
+  }
+
+  function startPendingSignWatcher(overrideMeta) {
+    const isExplicitMeta = overrideMeta && typeof overrideMeta === 'object' && typeof overrideMeta.preventDefault !== 'function';
+    const meta = isExplicitMeta ? overrideMeta : extractOpenTicketMeta();
+    if (meta.hasYesArrived) {
+      handleAllSignedDetected(meta);
+      return;
+    }
+
+    const listInfo = detectRequestsListTicketState();
+    const tid = meta.ticketId || listInfo.ticketId || window.__SB_QF_LAST_CREATED_TICKET_ID__ || '';
+    const plateVal = meta.plate || extState.selectedVehiclePlate || '';
+    const routeVal = meta.route || listInfo.route || ((extState.quickOrigin && extState.quickDest) ? `${extState.quickOrigin} ◄ ${extState.quickDest}` : 'כרטיס עבודה');
+    const odoVal = Number(meta.startOdo || (extState.quickOdometer || '0').replace(/\D/g, '') || 0);
+    const tUrl = meta.ticketUrl || location.href;
+
+    if (/smartbase\.digital\.idf\.il/i.test(location.hostname) &&
+        window.AndroidTrip &&
+        typeof window.AndroidTrip.startSignWatch === 'function') {
+      const mReq = window.__SB_QF_MISSIONS_REQ__ || {};
+      window.AndroidTrip.startSignWatch(JSON.stringify({
+        ticketId: String(tid || ''),
+        plate: String(plateVal || ''),
+        route: String(routeVal || ''),
+        startOdo: odoVal,
+        ticketUrl: String(tUrl || ''),
+        apiUrl: mReq.url || 'https://smartbase.digital.idf.il/workcard/api/mission/getMissionsByUser',
+        authHeader: mReq.authHeader || '',
+        requestBody: mReq.body || '{}'
+      }));
+      setSignWatchState({ active: false });
+      renderTicketHud();
+      showToast('⏳ מעקב חתימות ברקע הופעל — יתריע כולם חתמו גם במסך נעול!');
+      return;
+    }
+
+    setSignWatchState({
+      active: true,
+      ticketUrl: tUrl,
+      route: routeVal,
+      plate: plateVal,
+      startOdo: odoVal,
+      ticketId: tid,
+      startedAt: Date.now()
+    });
+    signWatchCountdown = 10;
+    renderTicketHud();
+    showToast('⏳ מעקב חתימות הופעל — רענון אוטומטי כל 10 שניות');
+  }
+
+  function stopPendingSignWatcher() {
+    if (window.AndroidTrip && typeof window.AndroidTrip.stopSignWatch === 'function') {
+      window.AndroidTrip.stopSignWatch();
+    }
+    setSignWatchState({ active: false });
+    signWatchCountdown = 10;
+    renderTicketHud();
+    showToast('⏸️ מעקב החתימות נעצר');
+  }
+
+  function handleAllSignedDetected(meta) {
+    setSignWatchState({ active: false });
+    const trip = getLiveTripState();
+    if (allSignedNotifiedForUrl !== location.href) {
+      allSignedNotifiedForUrl = location.href;
+      playChime();
+      if (window.AndroidTrip && typeof window.AndroidTrip.notifyAllSigned === 'function') {
+        window.AndroidTrip.notifyAllSigned(meta.route || '', meta.plate || '', location.href);
+      }
+      showToast('✅ כולם חתמו ("כן, הגעתי")! אפשר לצאת לנסיעה!');
+    }
+    if (!trip.active) {
+      startLiveTripTracking({ ...meta, ticketUrl: location.href });
+    }
+  }
+
+  function renderTicketHud() {
+    if (!ticketHud) return;
+    const meta = extractOpenTicketMeta();
+    const listState = detectRequestsListTicketState();
+    const nativeWatch = getNativeSignWatchState();
+    const watch = nativeWatch.active ? nativeWatch : getSignWatchState();
+    const trip = getLiveTripState();
+
+    const showOnList = listState.onList && (listState.hasYesArrived || listState.hasPending);
+    if (!trip.active && !watch.active && (!meta.isTicketPage || meta.isFinished) && !showOnList) {
+      ticketHud.classList.remove('show');
+      ticketHud.innerHTML = '';
+      return;
+    }
+
+    const activeRoute = trip.route || meta.route || listState.route || 'כרטיס עבודה פעיל';
+    const hasYes = meta.hasYesArrived || listState.hasYesArrived;
+    const isPendingNow = meta.isPending || (!hasYes && listState.hasPending);
+
+    let html = '';
+    if (trip.active) {
+      const estTxt = trip.estimatedOdo > 0 ? ` | מד: ${trip.estimatedOdo}` : '';
+      html += `
+        <div class="hud-row">
+          <div>
+            <div class="hud-title">🚗 בנסיעה • ${formatDurationMMSS(trip.elapsedSec)} • +${Number(trip.gpsKm || 0).toFixed(1)} ק"מ${escapeHtml(estTxt)}</div>
+            <div class="hud-sub">${escapeHtml(activeRoute)}${trip.idleAlertShown ? ' • ⚠️ עצירה ממושכת!' : ''}</div>
+          </div>
+          <button id="hud-quick-close" type="button" class="hud-btn emerald">🏁 סגירה מהירה</button>
+        </div>
+      `;
+    }
+
+    if (watch.active) {
+      let watchTitle = `⏳ ממתין לחתימות • רענון בעוד ${signWatchCountdown} שנ'`;
+      if (nativeWatch.active) {
+        const cntTxt = nativeWatch.totalCount > 0 ? ` (${nativeWatch.signedCount}/${nativeWatch.totalCount} חתמו)` : '';
+        watchTitle = `⏳ ממתין לחתימות ברקע${cntTxt} • פעיל גם במסך נעול`;
+      }
+      html += `
+        <div class="hud-row">
+          <div class="hud-title">${watchTitle}</div>
+          <button id="hud-stop-watch" type="button" class="hud-btn amber">⏸️ עצור</button>
+        </div>
+      `;
+    }
+
+    if ((meta.isTicketPage && !meta.isFinished) || showOnList) {
+      const watchBtnLabel = /smartbase\.digital\.idf\.il/i.test(location.hostname) && window.AndroidTrip
+        ? '⏳ הפעל התראת "כולם חתמו" (גם במסך נעול)'
+        : '⏳ עקוב אחרי חתימות (10 שנ\')';
+      html += `
+        <div class="hud-actions">
+          ${!watch.active && isPendingNow ? `<button id="hud-start-watch" type="button" class="hud-btn primary">${watchBtnLabel}</button>` : ''}
+          ${!trip.active && hasYes ? `<button id="hud-start-trip" type="button" class="hud-btn emerald">🚗 התחל מעקב GPS</button>` : ''}
+          ${!trip.active && hasYes ? `<button id="hud-quick-close-direct" type="button" class="hud-btn">🏁 סגירה מהירה</button>` : ''}
+        </div>
+      `;
+    }
+
+    if (!html) {
+      ticketHud.classList.remove('show');
+      return;
+    }
+    ticketHud.innerHTML = html;
+    ticketHud.classList.add('show');
+
+    const qcBtn = ticketHud.querySelector('#hud-quick-close');
+    if (qcBtn) qcBtn.addEventListener('click', () => openQuickCloseModal());
+    const qcDirBtn = ticketHud.querySelector('#hud-quick-close-direct');
+    if (qcDirBtn) qcDirBtn.addEventListener('click', () => openQuickCloseModal());
+    const swBtn = ticketHud.querySelector('#hud-stop-watch');
+    if (swBtn) swBtn.addEventListener('click', stopPendingSignWatcher);
+    const stWatchBtn = ticketHud.querySelector('#hud-start-watch');
+    if (stWatchBtn) stWatchBtn.addEventListener('click', () => startPendingSignWatcher());
+    const stTripBtn = ticketHud.querySelector('#hud-start-trip');
+    if (stTripBtn) {
+      const startMeta = meta.isTicketPage ? meta : {
+        route: listState.route || (extState.quickOrigin && extState.quickDest ? `${extState.quickOrigin} ◄ ${extState.quickDest}` : 'כרטיס עבודה'),
+        plate: extState.selectedVehiclePlate || '',
+        startOdo: Number((extState.quickOdometer || '0').replace(/\D/g, '') || 0),
+        ticketId: listState.ticketId || ''
+      };
+      stTripBtn.addEventListener('click', () => startLiveTripTracking({ ...startMeta, ticketUrl: location.href }));
+    }
+  }
+
+  function tickWatcherAndHud() {
+    const meta = extractOpenTicketMeta();
+    const listState = detectRequestsListTicketState();
+    const nativeWatch = getNativeSignWatchState();
+    const watch = nativeWatch.active ? nativeWatch : getSignWatchState();
+    const trip = getLiveTripState();
+
+    if (trip.active && !window.AndroidTrip) {
+      startBrowserTripWatcher();
+    }
+    if (trip.active && getSignWatchState().active) {
+      setSignWatchState({ active: false });
+    }
+
+    const yesArrivedOnPage = Boolean(findYesArrivedButton());
+
+    if ((meta.isTicketPage && !meta.isFinished && meta.hasYesArrived) || (watch.active && yesArrivedOnPage)) {
+      if (watch.active || !trip.active) {
+        const effMeta = meta.isTicketPage ? meta : { ...watch, ...listState };
+        handleAllSignedDetected(effMeta);
+      }
+    } else if (meta.isTicketPage && meta.isFinished && watch.active) {
+      if (nativeWatch.active && window.AndroidTrip && typeof window.AndroidTrip.stopSignWatch === 'function') {
+        window.AndroidTrip.stopSignWatch();
+      }
+      setSignWatchState({ active: false });
+    } else if (!nativeWatch.active && watch.active && !extState.open) {
+      const watchOnList = watch.ticketUrl && watch.ticketUrl.includes('/home/requests');
+      const curHash = location.hash || '';
+      const awayFromTicket = !meta.isTicketPage && !listState.onList && watch.ticketUrl && watch.ticketUrl.includes('#/') && curHash !== watch.ticketUrl.slice(watch.ticketUrl.indexOf('#/'));
+      if (awayFromTicket && !watchOnList) {
+        setSignWatchState({ active: false });
+      } else {
+        signWatchCountdown -= 1;
+        if (signWatchCountdown <= 0) {
+          signWatchCountdown = 10;
+          if (typeof window.__SIM_REFRESH_TICKET__ === 'function') {
+            window.__SIM_REFRESH_TICKET__();
+          } else {
+            location.reload();
+          }
+        }
+      }
+    }
+    syncTripTabBadge();
+    renderTicketHud();
+    if (extState.open && extState.tab === 'trip') {
+      updateTripTabLiveStats();
+    }
   }
 
   function wireSignaturePad(canvas, onChange) {
@@ -2483,20 +4341,39 @@
       return;
     }
 
-    // Persist route & purpose popularity once for the full ticket
+    // Persist route, recency lists & purpose once for the full ticket
     const savedIdx = autoSaveRouteIfNew(cleanOrigin, cleanStop, cleanDest, extState.quickPurpose, extState.quickTripType);
     if (savedIdx !== null) extState.selectedRouteIdx = String(savedIdx);
     recordPurposeUsage(extState.quickPurpose);
+    recordPlaceUsage(cleanOrigin);
+    if (cleanStop) recordPlaceUsage(cleanStop);
+    recordPlaceUsage(cleanDest);
+    if (extState.selectedVehiclePlate) recordVehicleUsage(extState.selectedVehiclePlate);
+    if (extState.driverChoice === 'person') {
+      const drvId = extState.driverPersonId === '__NEW__' ? extState.driverCustomId : extState.driverPersonId;
+      if (drvId) recordPersonUsage(drvId);
+    }
+    if (extState.cmdChoice === 'person') {
+      const cmdId = extState.cmdPersonId === '__NEW__' ? extState.cmdCustomId : extState.cmdPersonId;
+      if (cmdId) recordPersonUsage(cmdId);
+    }
+    if (extState.dispChoice === 'person') {
+      const dispId = extState.dispPersonId === '__NEW__' ? extState.dispCustomId : extState.dispPersonId;
+      if (dispId) recordPersonUsage(dispId);
+    }
 
     isAutopilotRunning = true;
+    window.__SB_QF_AUTOPILOT_TRACE__ = [];
     closeDrawer();
 
     try {
       let pageStep = detectCurrentPageStep();
+      apTrace('start:step=' + pageStep);
 
       if (pageStep === 0) {
         showToast('⚡ פותח כרטיס עבודה חדש...');
         const opened = await ensureOnWorkTicketStep1();
+        apTrace('opened=' + Boolean(opened));
         if (!opened) {
           showToast('לא הצלחתי לפתוח כרטיס אוטומטית — פתח ידנית ונסה שוב');
           return;
@@ -2507,7 +4384,9 @@
       if (pageStep === 1) {
         showToast('⚡ ממלא שלב 1/3 (מסלול, עצירה ומטרה)...');
         const ok1 = await executeStep1OnPage();
+        apTrace('ok1=' + Boolean(ok1));
         if (!ok1 && !(await waitForCondition(() => detectCurrentPageStep() >= 2, 5000, 200))) {
+          apTrace('abort:step1');
           showToast('שלב 1 מולא — בדוק את השדות ולחץ המשך');
           return;
         }
@@ -2517,10 +4396,11 @@
       if (pageStep === 2) {
         showToast('⚡ ממלא שלב 2/3 (רכב, צוות ומשלח)...');
         const ok2 = await executeStep2OnPage();
+        apTrace('ok2=' + Boolean(ok2));
         if (!ok2 && !(await waitForCondition(() => {
-          const txt = document.body ? document.body.innerText : '';
-          return detectCurrentPageStep() === 3 || txt.includes('שמרנו את המשימה שלך');
+          return detectCurrentPageStep() === 3 || hasVisibleText('שמרנו את המשימה שלך');
         }, 6000, 200))) {
+          apTrace('abort:step2');
           showToast('שלב 2 מולא — בדוק את השדות ולחץ המשך');
           return;
         }
@@ -2528,19 +4408,126 @@
       }
 
       if (pageStep === 3) {
+        apTrace('runStep3');
         showToast('⚡ מאשר שלב 3/3 ופותח חתימה...');
         await executeStep3OnPage();
+        apTrace('doneStep3');
       }
     } catch (err) {
+      apTrace('catch:' + String((err && err.message) || err).slice(0, 60));
       showToast('שגיאה במילוי: ' + String((err && err.message) || err).slice(0, 80));
     } finally {
       isAutopilotRunning = false;
     }
   }
 
+  function wireAutocomplete({ inputEl, listEl, clearEl, getItems, onSelect, onInputRaw, maxItems = 15 }) {
+    if (!inputEl || !listEl) return;
+    let visibleItems = [];
+
+    const syncClearBtn = () => {
+      if (clearEl) clearEl.classList.toggle('show', Boolean(inputEl.value && inputEl.value.length > 0));
+    };
+
+    const scoreItem = (item, nq) => {
+      if (!nq) return item.isRecent ? 0 : 1;
+      const fields = [item.label, item.value, item.searchText].filter(Boolean).map(normHeb);
+      let best = 99;
+      for (const f of fields) {
+        if (f.startsWith(nq)) best = Math.min(best, 0);
+        else if (f.includes(' ' + nq)) best = Math.min(best, 1);
+        else if (f.includes(nq)) best = Math.min(best, 2);
+      }
+      return best;
+    };
+
+    const renderList = (openList) => {
+      const raw = inputEl.value || '';
+      const nq = normHeb(raw);
+      const all = getItems(raw) || [];
+      const ranked = all
+        .map((item, idx) => ({ item, rank: scoreItem(item, nq), idx }))
+        .filter(x => x.rank < 99)
+        .sort((a, b) => {
+          if (a.rank !== b.rank) return a.rank - b.rank;
+          if (Boolean(b.item.isRecent) !== Boolean(a.item.isRecent)) return b.item.isRecent ? 1 : -1;
+          return a.idx - b.idx;
+        })
+        .slice(0, maxItems)
+        .map(x => x.item);
+
+      visibleItems = ranked;
+      if (ranked.length === 0) {
+        listEl.innerHTML = `<div class="ac-empty">אין התאמות — ניתן להמשיך להזנה ידנית</div>`;
+      } else {
+        listEl.innerHTML = ranked.map((it, i) => `
+          <button type="button" class="ac-item" data-ac-idx="${i}">
+            <span class="ac-main">${it.isRecent ? '🕒 ' : ''}${escapeHtml(it.label)}</span>
+            ${it.badge ? `<span class="ac-badge">${escapeHtml(it.badge)}</span>` : (it.sub ? `<span class="ac-sub">${escapeHtml(it.sub)}</span>` : '')}
+          </button>
+        `).join('');
+      }
+      if (openList) listEl.classList.add('open');
+    };
+
+    let lastPickTs = 0;
+    const pickIdx = (idx) => {
+      const now = Date.now();
+      if (now - lastPickTs < 250) return;
+      const chosen = visibleItems[idx];
+      if (!chosen) return;
+      lastPickTs = now;
+      inputEl.value = chosen.displayValue !== undefined ? chosen.displayValue : chosen.value;
+      listEl.classList.remove('open');
+      syncClearBtn();
+      onSelect && onSelect(chosen);
+    };
+
+    listEl.addEventListener('pointerdown', e => {
+      const btn = e.target.closest('[data-ac-idx]');
+      if (!btn) return;
+      e.preventDefault();
+      pickIdx(Number(btn.getAttribute('data-ac-idx')));
+    });
+
+    listEl.addEventListener('click', e => {
+      const btn = e.target.closest('[data-ac-idx]');
+      if (!btn) return;
+      pickIdx(Number(btn.getAttribute('data-ac-idx')));
+    });
+
+    inputEl.addEventListener('focus', () => {
+      syncClearBtn();
+      renderList(true);
+    });
+
+    inputEl.addEventListener('input', () => {
+      syncClearBtn();
+      onInputRaw && onInputRaw(inputEl.value);
+      renderList(true);
+    });
+
+    inputEl.addEventListener('blur', () => {
+      setTimeout(() => listEl.classList.remove('open'), 160);
+    });
+
+    if (clearEl) {
+      clearEl.addEventListener('pointerdown', e => e.preventDefault());
+      clearEl.addEventListener('click', () => {
+        inputEl.value = '';
+        syncClearBtn();
+        onSelect && onSelect(null);
+        inputEl.focus();
+        renderList(true);
+      });
+    }
+
+    syncClearBtn();
+  }
+
   function renderStep1() {
     const sortedPurposes = getSortedTripPurposes();
-    const counts = appData.purposeCounts || {};
+    const recentPurposeSet = new Set((appData.recentPurposes || []).map(x => x && x.value).filter(Boolean));
     const topPurposes = sortedPurposes.slice(0, 3);
 
     bodyEl.innerHTML = `
@@ -2557,34 +4544,51 @@
 
         <div class="grid-2">
           <div>
-            <label class="sub-lbl">מוצא</label>
-            <input id="ext-q-origin" class="input" type="text" value="${escapeHtml(extState.quickOrigin)}" placeholder="בסיס מוצא" />
+            <label class="sub-lbl">מוצא (הקלד לחיפוש)</label>
+            <div class="ac-wrap">
+              <div class="ac-input-wrap">
+                <input id="ext-q-origin" class="input ac-input" type="text" autocomplete="off" value="${escapeHtml(extState.quickOrigin)}" placeholder="למשל: בית הלל / כר..." />
+                <button id="ext-q-origin-clr" type="button" class="ac-clear" title="נקה">✕</button>
+              </div>
+              <div id="ext-q-origin-list" class="ac-list"></div>
+            </div>
           </div>
           <div>
-            <label class="sub-lbl">יעד</label>
-            <input id="ext-q-dest" class="input" type="text" value="${escapeHtml(extState.quickDest)}" placeholder="יעד נסיעה" />
+            <label class="sub-lbl">יעד (הקלד לחיפוש)</label>
+            <div class="ac-wrap">
+              <div class="ac-input-wrap">
+                <input id="ext-q-dest" class="input ac-input" type="text" autocomplete="off" value="${escapeHtml(extState.quickDest)}" placeholder="למשל: כרמיאל / צ..." />
+                <button id="ext-q-dest-clr" type="button" class="ac-clear" title="נקה">✕</button>
+              </div>
+              <div id="ext-q-dest-list" class="ac-list"></div>
+            </div>
           </div>
         </div>
 
         <div>
-          <label class="sub-lbl" style="color:var(--emerald-border);">עצירה בדרך (עריכה מהירה — השאר ריק אם אין)</label>
-          <input id="ext-q-stop" class="input stop-edit" type="text" value="${escapeHtml(extState.quickStop)}" placeholder="למשל: חצור / מרחב צפון" />
+          <label class="sub-lbl" style="color:var(--emerald-border);">עצירה בדרך (עריכה והשלמה — השאר ריק אם אין)</label>
+          <div class="ac-wrap">
+            <div class="ac-input-wrap">
+              <input id="ext-q-stop" class="input stop-edit ac-input" type="text" autocomplete="off" value="${escapeHtml(extState.quickStop)}" placeholder="למשל: חצור / מרחב צפון" />
+              <button id="ext-q-stop-clr" type="button" class="ac-clear" title="נקה">✕</button>
+            </div>
+            <div id="ext-q-stop-list" class="ac-list"></div>
+          </div>
         </div>
       </div>
 
       <div class="card">
-        <label class="lbl" style="margin:0;">מטרת הנסיעה (המועדפות בראש)</label>
+        <label class="lbl" style="margin:0;">מטרת הנסיעה (האחרונות בראש)</label>
         <div class="quick-chips">
           ${topPurposes.map(p => `
             <button type="button" data-q-purpose-chip="${escapeHtml(p)}" class="q-chip ${extState.quickPurpose === p ? 'active' : ''}">
-              ★ ${escapeHtml(p)}
+              🕒 ${escapeHtml(p)}
             </button>
           `).join('')}
         </div>
         <select id="ext-q-purpose" class="select">
           ${sortedPurposes.map(p => {
-            const c = Number(counts[p] || 0);
-            const label = c > 0 ? `★ ${p} (${c})` : p;
+            const label = recentPurposeSet.has(p) ? `🕒 ${p}` : p;
             return `<option value="${escapeHtml(p)}" ${extState.quickPurpose === p ? 'selected' : ''}>${escapeHtml(label)}</option>`;
           }).join('')}
         </select>
@@ -2618,14 +4622,41 @@
       }
     });
 
-    shadow.getElementById('ext-q-origin').addEventListener('input', e => { extState.quickOrigin = e.target.value; });
-    shadow.getElementById('ext-q-stop').addEventListener('input', e => { extState.quickStop = e.target.value; });
-    shadow.getElementById('ext-q-dest').addEventListener('input', e => { extState.quickDest = e.target.value; });
-    shadow.getElementById('ext-q-purpose').addEventListener('change', e => { extState.quickPurpose = e.target.value; render(); });
+    wireAutocomplete({
+      inputEl: shadow.getElementById('ext-q-origin'),
+      listEl: shadow.getElementById('ext-q-origin-list'),
+      clearEl: shadow.getElementById('ext-q-origin-clr'),
+      getItems: () => getAllPlaceCandidates(),
+      onInputRaw: v => { extState.quickOrigin = v; },
+      onSelect: item => { extState.quickOrigin = item ? item.value : ''; }
+    });
+    wireAutocomplete({
+      inputEl: shadow.getElementById('ext-q-dest'),
+      listEl: shadow.getElementById('ext-q-dest-list'),
+      clearEl: shadow.getElementById('ext-q-dest-clr'),
+      getItems: () => getAllPlaceCandidates(),
+      onInputRaw: v => { extState.quickDest = v; },
+      onSelect: item => { extState.quickDest = item ? item.value : ''; }
+    });
+    wireAutocomplete({
+      inputEl: shadow.getElementById('ext-q-stop'),
+      listEl: shadow.getElementById('ext-q-stop-list'),
+      clearEl: shadow.getElementById('ext-q-stop-clr'),
+      getItems: () => getAllPlaceCandidates(),
+      onInputRaw: v => { extState.quickStop = v; },
+      onSelect: item => { extState.quickStop = item ? item.value : ''; }
+    });
+
+    shadow.getElementById('ext-q-purpose').addEventListener('change', e => {
+      extState.quickPurpose = e.target.value;
+      recordPurposeUsage(extState.quickPurpose);
+      render();
+    });
 
     shadow.querySelectorAll('[data-q-purpose-chip]').forEach(btn => {
       btn.addEventListener('click', () => {
         extState.quickPurpose = btn.getAttribute('data-q-purpose-chip');
+        recordPurposeUsage(extState.quickPurpose);
         render();
       });
     });
@@ -2649,21 +4680,91 @@
 
   function renderStep2() {
     const NEW_ID_VAL = '__NEW__';
-    const peopleOpts = appData.people
-      .map(p => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)} (${escapeHtml(p.id)})</option>`)
-      .join('');
+    const sortedVehicles = getSortedVehicles();
+    const recentVehChips = sortedVehicles.filter(v => v.recentTs > 0).slice(0, 4);
+    const sortedPeople = getSortedPeople();
 
-    const isDriverNew = extState.driverPersonId === NEW_ID_VAL;
-    const isCmdNew = extState.cmdPersonId === NEW_ID_VAL;
-    const isDispNew = extState.dispPersonId === NEW_ID_VAL;
+    const formatVehicleDisplay = (plate) => {
+      if (!plate) return '';
+      const v = sortedVehicles.find(x => x.plate === plate);
+      return v && v.name ? `${v.name} (${v.plate})` : plate;
+    };
+
+    const formatPersonDisplay = (personId, customId) => {
+      if (personId === NEW_ID_VAL) return customId || '';
+      if (!personId) return '';
+      const p = sortedPeople.find(x => x.id === personId);
+      return p ? `${p.name} (${p.id})` : personId;
+    };
+
+    const buildVehicleItems = (raw) => {
+      const items = sortedVehicles.map(v => ({
+        value: v.plate,
+        label: v.name && v.name !== 'רכב' ? `${v.name} (${v.plate})` : v.plate,
+        displayValue: v.name && v.name !== 'רכב' ? `${v.name} (${v.plate})` : v.plate,
+        searchText: `${v.name || ''} ${v.plate}`,
+        isRecent: v.recentTs > 0,
+        badge: v.recentTs > 0 ? formatRelativeDay(v.recentTs) : ''
+      }));
+      const digits = String(raw || '').replace(/\D/g, '');
+      if (digits.length >= 4 && !(appData.vehicles || []).some(v => String(v.plate || '').trim() === digits)) {
+        items.push({
+          value: digits,
+          label: `➕ שמור ובחר רכב חדש: ${digits}`,
+          displayValue: digits,
+          searchText: digits,
+          isNewVehicle: true,
+          badge: 'חדש'
+        });
+      }
+      return items;
+    };
+
+    const buildPeopleItems = (raw) => {
+      const items = sortedPeople.map(p => ({
+        value: p.id,
+        label: `${p.name} (${p.id})`,
+        displayValue: `${p.name} (${p.id})`,
+        searchText: `${p.name} ${p.id} ${p.role || ''}`,
+        isRecent: p.isRecent,
+        badge: p.isRecent ? formatRelativeDay(p.recentTs) : (p.role || '')
+      }));
+      const digits = String(raw || '').replace(/\D/g, '');
+      if (digits.length === 9 && !sortedPeople.some(p => p.id === digits)) {
+        items.unshift({
+          value: NEW_ID_VAL,
+          customId: digits,
+          label: `➕ השתמש בת"ז חדשה: ${digits}`,
+          displayValue: digits,
+          searchText: digits,
+          sub: 'השם יישמר אוטומטית'
+        });
+      }
+      return items;
+    };
 
     bodyEl.innerHTML = `
       <div class="card">
-        <label class="lbl" style="margin:0;">מספר הרכב</label>
-        <select id="ext-sel-vehicle" class="select">
-          <option value="">-- בחר רכב שמור --</option>
-          ${appData.vehicles.map(v => `<option value="${escapeHtml(v.plate)}" ${extState.selectedVehiclePlate === v.plate ? 'selected' : ''}>${escapeHtml(v.name)} (${escapeHtml(v.plate)})</option>`).join('')}
-        </select>
+        <div class="row">
+          <label class="lbl" style="margin:0;">מספר הרכב</label>
+          <span style="font-size:11px;font-weight:700;color:#a5b4fc;">האחרונים בראש</span>
+        </div>
+        ${recentVehChips.length ? `
+          <div class="quick-chips">
+            ${recentVehChips.map(v => `
+              <button type="button" data-q-veh-chip="${escapeHtml(v.plate)}" class="q-chip ${extState.selectedVehiclePlate === v.plate ? 'active' : ''}">
+                🕒 ${escapeHtml(v.name && v.name !== 'רכב' ? `${v.name} • ${v.plate}` : v.plate)} (${escapeHtml(formatRelativeDay(v.recentTs))})
+              </button>
+            `).join('')}
+          </div>
+        ` : ''}
+        <div class="ac-wrap">
+          <div class="ac-input-wrap">
+            <input id="ext-veh-search" class="input ac-input" type="text" autocomplete="off" value="${escapeHtml(formatVehicleDisplay(extState.selectedVehiclePlate))}" placeholder="הקלד כינוי רכב או ספרות (למשל: היילקס / 530)..." />
+            <button id="ext-veh-clr" type="button" class="ac-clear" title="נקה">✕</button>
+          </div>
+          <div id="ext-veh-list" class="ac-list"></div>
+        </div>
       </div>
 
       <div class="card">
@@ -2673,14 +4774,13 @@
           <button type="button" data-d-choice="person" class="pill-btn ${extState.driverChoice === 'person' ? 'active' : ''}">בחירת נהג</button>
         </div>
         ${extState.driverChoice === 'person' ? `
-          <select id="ext-sel-driver-person" class="select">
-            <option value="${NEW_ID_VAL}">➕ הזנת תעודת זהות חדשה...</option>
-            <option value="">-- בחר נהג מהרשימה --</option>
-            ${peopleOpts}
-          </select>
-          ${isDriverNew ? `
-            <input id="ext-custom-driver-id" class="input" type="text" inputmode="numeric" maxlength="9" value="${escapeHtml(extState.driverCustomId)}" placeholder="הזן 9 ספרות של הנהג" />
-          ` : ''}
+          <div class="ac-wrap">
+            <div class="ac-input-wrap">
+              <input id="ext-drv-search" class="input ac-input" type="text" autocomplete="off" value="${escapeHtml(formatPersonDisplay(extState.driverPersonId, extState.driverCustomId))}" placeholder="חפש לפי שם פרטי / משפחה / ת&quot;ז..." />
+              <button id="ext-drv-clr" type="button" class="ac-clear" title="נקה">✕</button>
+            </div>
+            <div id="ext-drv-list" class="ac-list"></div>
+          </div>
         ` : ''}
       </div>
 
@@ -2691,26 +4791,30 @@
           <button type="button" data-c-choice="person" class="pill-btn ${extState.cmdChoice === 'person' ? 'active' : ''}">בחירת מפקד</button>
         </div>
         ${extState.cmdChoice === 'person' ? `
-          <select id="ext-sel-cmd-person" class="select">
-            <option value="${NEW_ID_VAL}">➕ הזנת תעודת זהות חדשה...</option>
-            <option value="">-- בחר מפקד משימה מהרשימה --</option>
-            ${peopleOpts}
-          </select>
-          ${isCmdNew ? `
-            <input id="ext-custom-cmd-id" class="input" type="text" inputmode="numeric" maxlength="9" value="${escapeHtml(extState.cmdCustomId)}" placeholder="הזן 9 ספרות של מפקד המשימה" />
-          ` : ''}
+          <div class="ac-wrap">
+            <div class="ac-input-wrap">
+              <input id="ext-cmd-search" class="input ac-input" type="text" autocomplete="off" value="${escapeHtml(formatPersonDisplay(extState.cmdPersonId, extState.cmdCustomId))}" placeholder="חפש לפי שם פרטי / משפחה / ת&quot;ז..." />
+              <button id="ext-cmd-clr" type="button" class="ac-clear" title="נקה">✕</button>
+            </div>
+            <div id="ext-cmd-list" class="ac-list"></div>
+          </div>
         ` : ''}
       </div>
 
       <div class="card">
-        <label class="lbl" style="margin:0;">מפקד משלח (נייד אוטומטי)</label>
-        <select id="ext-sel-disp-person" class="select">
-          <option value="${NEW_ID_VAL}">➕ הזנת תעודת זהות חדשה...</option>
-          <option value="">-- בחר משלח מהרשימה --</option>
-          ${peopleOpts}
-        </select>
-        ${isDispNew ? `
-          <input id="ext-custom-disp-id" class="input" type="text" inputmode="numeric" maxlength="9" value="${escapeHtml(extState.dispCustomId)}" placeholder="הזן 9 ספרות של המשלח" />
+        <label class="lbl" style="margin:0;">מפקד משלח</label>
+        <div class="grid-2">
+          <button type="button" data-disp-choice="me" class="pill-btn ${extState.dispChoice === 'me' ? 'active' : ''}">אני משלח</button>
+          <button type="button" data-disp-choice="person" class="pill-btn ${extState.dispChoice === 'person' ? 'active' : ''}">בחירת משלח</button>
+        </div>
+        ${extState.dispChoice === 'person' ? `
+          <div class="ac-wrap">
+            <div class="ac-input-wrap">
+              <input id="ext-disp-search" class="input ac-input" type="text" autocomplete="off" value="${escapeHtml(formatPersonDisplay(extState.dispPersonId, extState.dispCustomId))}" placeholder="חפש שם משלח (למשל: שי) או ת&quot;ז..." />
+              <button id="ext-disp-clr" type="button" class="ac-clear" title="נקה">✕</button>
+            </div>
+            <div id="ext-disp-list" class="ac-list"></div>
+          </div>
         ` : ''}
       </div>
 
@@ -2720,81 +4824,120 @@
       </div>
     `;
 
-    shadow.getElementById('ext-sel-vehicle').addEventListener('change', e => { extState.selectedVehiclePlate = e.target.value; });
+    shadow.querySelectorAll('[data-q-veh-chip]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        extState.selectedVehiclePlate = btn.getAttribute('data-q-veh-chip');
+        recordVehicleUsage(extState.selectedVehiclePlate);
+        render();
+      });
+    });
+
+    wireAutocomplete({
+      inputEl: shadow.getElementById('ext-veh-search'),
+      listEl: shadow.getElementById('ext-veh-list'),
+      clearEl: shadow.getElementById('ext-veh-clr'),
+      getItems: buildVehicleItems,
+      onInputRaw: raw => {
+        const digits = String(raw || '').replace(/\D/g, '');
+        if (digits.length >= 4) extState.selectedVehiclePlate = digits;
+        else if (!raw.trim()) extState.selectedVehiclePlate = '';
+      },
+      onSelect: item => {
+        if (!item) {
+          extState.selectedVehiclePlate = '';
+          return;
+        }
+        const added = ensureVehicleSaved(item.value);
+        extState.selectedVehiclePlate = item.value;
+        recordVehicleUsage(item.value);
+        if (added || item.isNewVehicle) {
+          showToast(`רכב ${item.value} נשמר ב"רכבים שמורים" ✓`);
+          render();
+        }
+      }
+    });
+
     shadow.querySelectorAll('[data-d-choice]').forEach(b => b.addEventListener('click', () => { extState.driverChoice = b.getAttribute('data-d-choice'); render(); }));
     shadow.querySelectorAll('[data-c-choice]').forEach(b => b.addEventListener('click', () => { extState.cmdChoice = b.getAttribute('data-c-choice'); render(); }));
+    shadow.querySelectorAll('[data-disp-choice]').forEach(b => b.addEventListener('click', () => { extState.dispChoice = b.getAttribute('data-disp-choice'); render(); }));
 
-    const selDrv = shadow.getElementById('ext-sel-driver-person');
-    if (selDrv) {
-      selDrv.value = extState.driverPersonId || '';
-      selDrv.addEventListener('change', e => {
-        extState.driverPersonId = e.target.value;
-        if (e.target.value !== NEW_ID_VAL) extState.driverCustomId = '';
-        render();
+    const wireRolePerson = (inputId, listId, clrId, idKey, customKey) => {
+      const inp = shadow.getElementById(inputId);
+      if (!inp) return;
+      wireAutocomplete({
+        inputEl: inp,
+        listEl: shadow.getElementById(listId),
+        clearEl: shadow.getElementById(clrId),
+        getItems: buildPeopleItems,
+        onInputRaw: raw => {
+          const digits = String(raw || '').replace(/\D/g, '').slice(0, 9);
+          if (digits.length === 9) {
+            const existing = sortedPeople.find(p => p.id === digits);
+            if (existing) {
+              extState[idKey] = existing.id;
+              extState[customKey] = '';
+            } else {
+              extState[idKey] = NEW_ID_VAL;
+              extState[customKey] = digits;
+            }
+          } else if (!raw.trim()) {
+            extState[idKey] = '';
+            extState[customKey] = '';
+          }
+        },
+        onSelect: item => {
+          if (!item) {
+            extState[idKey] = '';
+            extState[customKey] = '';
+            return;
+          }
+          if (item.value === NEW_ID_VAL) {
+            extState[idKey] = NEW_ID_VAL;
+            extState[customKey] = item.customId || '';
+          } else {
+            extState[idKey] = item.value;
+            extState[customKey] = '';
+            recordPersonUsage(item.value);
+          }
+        }
       });
-    }
-    const custDrv = shadow.getElementById('ext-custom-driver-id');
-    if (custDrv) {
-      custDrv.addEventListener('input', e => {
-        const c = e.target.value.replace(/\D/g, '').slice(0, 9);
-        e.target.value = c;
-        extState.driverCustomId = c;
-      });
-    }
+    };
 
-    const selCmd = shadow.getElementById('ext-sel-cmd-person');
-    if (selCmd) {
-      selCmd.value = extState.cmdPersonId || '';
-      selCmd.addEventListener('change', e => {
-        extState.cmdPersonId = e.target.value;
-        if (e.target.value !== NEW_ID_VAL) extState.cmdCustomId = '';
-        render();
-      });
-    }
-    const custCmd = shadow.getElementById('ext-custom-cmd-id');
-    if (custCmd) {
-      custCmd.addEventListener('input', e => {
-        const c = e.target.value.replace(/\D/g, '').slice(0, 9);
-        e.target.value = c;
-        extState.cmdCustomId = c;
-      });
-    }
-
-    const selDisp = shadow.getElementById('ext-sel-disp-person');
-    if (selDisp) {
-      selDisp.value = extState.dispPersonId || '';
-      selDisp.addEventListener('change', e => {
-        extState.dispPersonId = e.target.value;
-        if (e.target.value !== NEW_ID_VAL) extState.dispCustomId = '';
-        render();
-      });
-    }
-    const custDisp = shadow.getElementById('ext-custom-disp-id');
-    if (custDisp) {
-      custDisp.addEventListener('input', e => {
-        const c = e.target.value.replace(/\D/g, '').slice(0, 9);
-        e.target.value = c;
-        extState.dispCustomId = c;
-      });
-    }
+    wireRolePerson('ext-drv-search', 'ext-drv-list', 'ext-drv-clr', 'driverPersonId', 'driverCustomId');
+    wireRolePerson('ext-cmd-search', 'ext-cmd-list', 'ext-cmd-clr', 'cmdPersonId', 'cmdCustomId');
+    wireRolePerson('ext-disp-search', 'ext-disp-list', 'ext-disp-clr', 'dispPersonId', 'dispCustomId');
 
     shadow.getElementById('ext-back-step1').addEventListener('click', () => { extState.step = 1; render(); });
-    shadow.getElementById('ext-next-step2').addEventListener('click', () => { extState.step = 3; render(); });
+    shadow.getElementById('ext-next-step2').addEventListener('click', () => {
+      if (extState.selectedVehiclePlate && extState.selectedVehiclePlate.replace(/\D/g, '').length >= 4) {
+        recordVehicleUsage(extState.selectedVehiclePlate);
+      }
+      extState.step = 3;
+      render();
+    });
   }
 
   function renderStep3() {
     const plate = extState.selectedVehiclePlate;
     const lastOdo = plate && appData.lastOdometers ? appData.lastOdometers[plate] : '';
     const routePreview = `${extState.quickOrigin || '—'}${extState.quickStop ? ` ◄ ${extState.quickStop}` : ''} ◄ ${extState.quickDest || '—'}`;
-    const driverTxt = extState.driverChoice === 'me' ? 'אני' : (extState.driverPersonId === '__NEW__' ? extState.driverCustomId : extState.driverPersonId || 'לא נבחר');
-    const cmdTxt = extState.cmdChoice === 'me' ? 'אני' : (extState.cmdPersonId === '__NEW__' ? extState.cmdCustomId : extState.cmdPersonId || 'לא נבחר');
+    const resolveLabel = (choice, pid, cid) => {
+      if (choice === 'me') return 'אני';
+      const id = pid === '__NEW__' ? cid : pid;
+      if (!id) return 'לא נבחר';
+      const found = (appData.people || []).find(p => p.id === id);
+      return found ? `${found.name} (${id})` : id;
+    };
+    const driverTxt = resolveLabel(extState.driverChoice, extState.driverPersonId, extState.driverCustomId);
+    const cmdTxt = resolveLabel(extState.cmdChoice, extState.cmdPersonId, extState.cmdCustomId);
+    const dispTxt = resolveLabel(extState.dispChoice, extState.dispPersonId, extState.dispCustomId);
 
     bodyEl.innerHTML = `
       <div class="card accent" style="font-size:12px;gap:5px;">
         <div style="font-weight:900;font-size:13px;">📋 סיכום לפני מילוי אוטומטי מלא:</div>
         <div><strong>מסלול:</strong> ${escapeHtml(routePreview)}</div>
         <div><strong>מטרה וסוג:</strong> ${escapeHtml(extState.quickPurpose)} • ${escapeHtml(extState.quickTripType)}</div>
-        <div><strong>רכב וצוות:</strong> ${escapeHtml(plate || 'לא נבחר')} • נהג: ${escapeHtml(driverTxt)} • מפקד: ${escapeHtml(cmdTxt)}</div>
+        <div><strong>רכב וצוות:</strong> ${escapeHtml(plate || 'לא נבחר')} • נהג: ${escapeHtml(driverTxt)} • מפקד: ${escapeHtml(cmdTxt)} • משלח: ${escapeHtml(dispTxt)}</div>
       </div>
 
       <div class="card">
@@ -2817,6 +4960,10 @@
           <input id="ext-auto-save" type="checkbox" ${appData.autoSaveSign ? 'checked' : ''} style="width:20px;height:20px;" />
           ללחוץ "שמירה והתחלת נסיעה" אוטומטית בסוף
         </label>
+        <label class="row" style="justify-content:flex-start;gap:8px;font-size:13px;font-weight:700;cursor:pointer;">
+          <input id="ext-auto-open-ticket" type="checkbox" ${appData.autoOpenTicketAfterSave !== false ? 'checked' : ''} style="width:20px;height:20px;" />
+          לפתוח כרטיס "בהמתנה" ולעקוב אחרי חתימות אוטומטית
+        </label>
       </div>
 
       <div class="row" style="gap:8px;">
@@ -2837,11 +4984,192 @@
       appData.autoSaveSign = e.target.checked;
       saveData();
     });
+    shadow.getElementById('ext-auto-open-ticket').addEventListener('change', e => {
+      appData.autoOpenTicketAfterSave = e.target.checked;
+      saveData();
+    });
     const goSign = shadow.getElementById('ext-go-sign');
     if (goSign) goSign.addEventListener('click', () => { extState.tab = 'manage'; render(); });
 
     shadow.getElementById('ext-back-step2').addEventListener('click', () => { extState.step = 2; render(); });
     shadow.getElementById('ext-run-all').addEventListener('click', runFullAutopilot);
+  }
+
+  function getAndroidPermissionsStatus() {
+    try {
+      if (window.AndroidTrip && typeof window.AndroidTrip.getPermissionsStatus === 'function') {
+        return JSON.parse(window.AndroidTrip.getPermissionsStatus());
+      }
+    } catch (_) {}
+    return { location: true, notifications: true };
+  }
+
+  function updateTripTabLiveStats() {
+    const trip = getLiveTripState();
+    const nativeWatch = getNativeSignWatchState();
+    const watch = nativeWatch.active ? nativeWatch : getSignWatchState();
+    const timeEl = shadow.getElementById('trip-stat-time');
+    const kmEl = shadow.getElementById('trip-stat-km');
+    const odoEl = shadow.getElementById('trip-stat-odo');
+    const idleEl = shadow.getElementById('trip-stat-idle');
+    const watchEl = shadow.getElementById('trip-watch-status');
+    if (timeEl) timeEl.textContent = trip.active ? formatDurationMMSS(trip.elapsedSec) : '00:00';
+    if (kmEl) kmEl.textContent = `+${Number(trip.gpsKm || 0).toFixed(1)} ק"מ`;
+    if (odoEl) odoEl.textContent = trip.estimatedOdo > 0 ? String(trip.estimatedOdo) : '—';
+    if (idleEl) idleEl.textContent = trip.active ? `${trip.idleMinutes || 0} דק' ללא תנועה` : 'לא פעיל';
+    if (watchEl) {
+      if (nativeWatch.active) {
+        const cntTxt = nativeWatch.totalCount > 0 ? ` (${nativeWatch.signedCount}/${nativeWatch.totalCount} חתמו)` : '';
+        watchEl.textContent = `⏳ בודק ברקע כל 15 שנ'${cntTxt} • פעיל גם במסך נעול`;
+      } else {
+        watchEl.textContent = watch.active
+          ? `⏳ פעיל — מרענן את הדף בעוד ${signWatchCountdown} שניות`
+          : (findYesArrivedButton() ? '✅ זוהה "כן, הגעתי" — כולם חתמו!' : 'כבוי');
+      }
+    }
+  }
+
+  function renderTripTab() {
+    const meta = extractOpenTicketMeta();
+    const listState = detectRequestsListTicketState();
+    const trip = getLiveTripState();
+    const nativeWatch = getNativeSignWatchState();
+    const watch = nativeWatch.active ? nativeWatch : getSignWatchState();
+    const isRealSmartBaseAndroid = /smartbase\.digital\.idf\.il/i.test(location.hostname) && Boolean(window.AndroidTrip && typeof window.AndroidTrip.startSignWatch === 'function');
+    const perms = getAndroidPermissionsStatus();
+    const needsPerms = Boolean(window.AndroidTrip) && (!perms.location || !perms.notifications);
+
+    const plate = trip.plate || meta.plate || extState.selectedVehiclePlate || '';
+    const lastOdo = plate && appData.lastOdometers ? Number(appData.lastOdometers[plate] || 0) : 0;
+    const startOdo = Number(trip.startOdo || meta.startOdo || (extState.quickOdometer || '').replace(/\D/g, '') || lastOdo || 0);
+    const route = trip.route || meta.route || listState.route || (extState.quickOrigin && extState.quickDest ? `${extState.quickOrigin} ◄ ${extState.quickDest}` : 'כרטיס עבודה');
+    const watchInitialTxt = nativeWatch.active
+      ? `⏳ בודק ברקע כל 15 שנ'${nativeWatch.totalCount > 0 ? ` (${nativeWatch.signedCount}/${nativeWatch.totalCount} חתמו)` : ''} • פעיל גם במסך נעול`
+      : (watch.active ? `⏳ פעיל — מרענן את הדף בעוד ${signWatchCountdown} שניות` : (findYesArrivedButton() ? '✅ זוהה "כן, הגעתי" — כולם חתמו!' : 'כבוי'));
+
+    bodyEl.innerHTML = `
+      ${needsPerms ? `
+        <div class="card" style="border-color:#f59e0b;background:rgba(245,158,11,0.12);">
+          <span class="lbl" style="margin:0;color:#fbbf24;">⚠️ חסרות הרשאות להתראות ול-GPS באנדרואיד</span>
+          <span class="sub-lbl" style="margin:0;">
+            ${!perms.notifications ? '• הרשאת התראות (חובה להתראה קבועה ולהתראת "כולם חתמו")<br/>' : ''}
+            ${!perms.location ? '• הרשאת מיקום (חובה למדידת ק"מ בזמן אמת ותזכורת 30 דק\')' : ''}
+          </span>
+          <button id="trip-btn-perms" type="button" class="sm-btn primary" style="width:100%;">📍🔔 אשר הרשאות מיקום והתראות עכשיו</button>
+        </div>
+      ` : ''}
+
+      <div class="card accent">
+        <div class="row">
+          <span class="lbl" style="margin:0;">🚗 מעקב נסיעה ו-GPS בזמן אמת</span>
+          <span style="font-size:11px;font-weight:800;color:${trip.active ? 'var(--emerald-border)' : 'var(--text-muted)'};">
+            ${trip.active ? 'פעיל ●' : 'ממתין להתחלה'}
+          </span>
+        </div>
+        <div style="font-size:12px;color:var(--text-muted);">
+          <strong>מסלול:</strong> ${escapeHtml(route)}${plate ? ` • <strong>רכב:</strong> ${escapeHtml(plate)}` : ''}
+        </div>
+        <div class="grid-2">
+          <div class="list-row" style="flex-direction:column;align-items:flex-start;gap:2px;">
+            <span class="sub-lbl" style="margin:0;">⏱️ זמן נסיעה</span>
+            <strong id="trip-stat-time" style="font-size:18px;font-family:monospace;">${trip.active ? formatDurationMMSS(trip.elapsedSec) : '00:00'}</strong>
+          </div>
+          <div class="list-row" style="flex-direction:column;align-items:flex-start;gap:2px;">
+            <span class="sub-lbl" style="margin:0;">🛣️ מרחק GPS</span>
+            <strong id="trip-stat-km" style="font-size:18px;font-family:monospace;">+${Number(trip.gpsKm || 0).toFixed(1)} ק"מ</strong>
+          </div>
+          <div class="list-row" style="flex-direction:column;align-items:flex-start;gap:2px;">
+            <span class="sub-lbl" style="margin:0;">🔢 ק"מ התחלתי</span>
+            <strong style="font-size:15px;">${startOdo || '—'}</strong>
+          </div>
+          <div class="list-row" style="flex-direction:column;align-items:flex-start;gap:2px;">
+            <span class="sub-lbl" style="margin:0;">🎯 מד משוער</span>
+            <strong id="trip-stat-odo" style="font-size:15px;color:var(--emerald-border);">${trip.estimatedOdo > 0 ? trip.estimatedOdo : (startOdo || '—')}</strong>
+          </div>
+        </div>
+        <div style="font-size:11px;color:var(--text-muted);">
+          מצב עצירה: <strong id="trip-stat-idle">${trip.active ? `${trip.idleMinutes || 0} דק' ללא תנועה` : 'לא פעיל'}</strong> (תזכורת סגירה אחרי 30 דק')
+        </div>
+
+        ${trip.active ? `
+          <button id="trip-btn-quick-close" type="button" class="run-btn" style="background:linear-gradient(135deg,#059669 0%,#10b981 100%);">
+            🏁 סגירה מהירה של הכרטיס
+          </button>
+          <button id="trip-btn-stop" type="button" class="sm-btn" style="width:100%;">⏹️ הפסק מעקב נסיעה</button>
+        ` : `
+          <button id="trip-btn-start" type="button" class="run-btn">
+            ▶️ התחל מעקב GPS + התראה קבועה
+          </button>
+          <button id="trip-btn-quick-close" type="button" class="sm-btn emerald" style="width:100%;">
+            🏁 סגירה מהירה של הכרטיס
+          </button>
+        `}
+      </div>
+
+      <div class="card">
+        <div class="row">
+          <span class="lbl" style="margin:0;">⏳ התראת "כולם חתמו" (גם במסך נעול)</span>
+        </div>
+        <div id="trip-watch-status" style="font-size:12px;font-weight:700;color:${watch.active ? '#fbbf24' : 'var(--text-muted)'};">
+          ${watchInitialTxt}
+        </div>
+        ${watch.active ? `
+          <button id="trip-btn-watch-stop" type="button" class="sm-btn" style="width:100%;">⏸️ עצור מעקב חתימות</button>
+        ` : `
+          <button id="trip-btn-watch-start" type="button" class="sm-btn primary" style="width:100%;">${isRealSmartBaseAndroid ? '⏳ הפעל התראת "כולם חתמו" (גם במסך נעול)' : '⏳ הפעל מעקב חתימות (רענון כל 10 שנ\')'}</button>
+        `}
+      </div>
+    `;
+
+    const permBtn = shadow.getElementById('trip-btn-perms');
+    if (permBtn) {
+      permBtn.addEventListener('click', () => {
+        window.AndroidTrip && window.AndroidTrip.requestTripPermissions();
+        setTimeout(() => { if (extState.open && extState.tab === 'trip') renderTripTab(); }, 1500);
+      });
+    }
+
+    const startBtn = shadow.getElementById('trip-btn-start');
+    if (startBtn) {
+      startBtn.addEventListener('click', () => {
+        startLiveTripTracking({ route, plate, startOdo, ticketUrl: location.href, ticketId: meta.ticketId || listState.ticketId || '' });
+        closeDrawer();
+        showToast('🚗 מעקב GPS + התראה קבועה הופעלו!');
+      });
+    }
+
+    const stopBtn = shadow.getElementById('trip-btn-stop');
+    if (stopBtn) {
+      stopBtn.addEventListener('click', () => {
+        stopLiveTripTracking();
+        render();
+        showToast('מעקב הנסיעה הופסק');
+      });
+    }
+
+    const qcBtn = shadow.getElementById('trip-btn-quick-close');
+    if (qcBtn) {
+      qcBtn.addEventListener('click', () => {
+        closeDrawer();
+        openQuickCloseModal();
+      });
+    }
+
+    const wStartBtn = shadow.getElementById('trip-btn-watch-start');
+    if (wStartBtn) {
+      wStartBtn.addEventListener('click', () => {
+        startPendingSignWatcher();
+        closeDrawer();
+      });
+    }
+
+    const wStopBtn = shadow.getElementById('trip-btn-watch-stop');
+    if (wStopBtn) {
+      wStopBtn.addEventListener('click', () => {
+        stopPendingSignWatcher();
+        render();
+      });
+    }
   }
 
   function renderManage() {
@@ -2896,7 +5224,10 @@
         ${appData.vehicles.map((v, idx) => `
           <div class="list-row">
             <span class="truncate">${escapeHtml(v.name)} — ${escapeHtml(v.plate)}</span>
-            <button type="button" class="del-btn" data-del-veh="${idx}">מחק</button>
+            <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+              <button type="button" class="sm-btn" style="min-height:28px;padding:3px 8px;" data-edit-veh="${idx}">✏️ שם</button>
+              <button type="button" class="del-btn" data-del-veh="${idx}">מחק</button>
+            </div>
           </div>
         `).join('')}
       </div>
@@ -2922,6 +5253,27 @@
           <button id="btn-export-cfg" type="button" class="sm-btn primary" style="width:100%;">📋 העתק קוד</button>
           <button id="btn-import-cfg" type="button" class="sm-btn" style="width:100%;">📥 ייבא קוד</button>
         </div>
+      </div>
+
+      <div class="card" style="border-color:#f59e0b;">
+        <div class="row">
+          <span class="lbl" style="margin:0;">🧪 בדיקות בטוחות (ללא הודעה לקצין הרכב)</span>
+          <span style="font-size:11px;font-weight:800;color:${isSandboxMode() ? '#fbbf24' : 'var(--text-muted)'};">${isSandboxMode() ? 'פעיל' : 'כבוי'}</span>
+        </div>
+        <span class="sub-lbl" style="margin:0;">חוסם שליחת כרטיסים לשרתי SmartBase בזיכרון המכשיר. מתאפס אוטומטית בכל הפעלה מחדש.</span>
+        <label class="row" style="justify-content:flex-start;gap:8px;font-size:13px;font-weight:800;cursor:pointer;">
+          <input id="chk-sandbox-mode" type="checkbox" ${isSandboxMode() ? 'checked' : ''} style="width:20px;height:20px;" />
+          🛡️ מצב בדיקה בטוח (חסימת שליחת כרטיס לשרת)
+        </label>
+        ${window.AndroidTrip ? `
+          ${location.href.toLowerCase().includes('simulator.html') ? `
+            <button id="btn-open-real-sb" type="button" class="sm-btn primary" style="width:100%;">🌐 חזור ל-SmartBase האמיתי</button>
+          ` : `
+            <button id="btn-open-sim" type="button" class="sm-btn emerald" style="width:100%;">🧪 פתח סימולטור אופליין (מנותק משרת צה"ל)</button>
+          `}
+          <button id="btn-req-trip-perms" type="button" class="sm-btn" style="width:100%;">📍 אשר הרשאות מיקום והתראות (למעקב GPS)</button>
+        ` : ''}
+        <button id="btn-copy-ticket-diag" type="button" class="sm-btn" style="width:100%;">📡 העתק מבנה API וכרטיס (קריאה בלבד, ללא פרטים אישיים)</button>
       </div>
 
       <button id="btn-copy-dom-diag" type="button" class="sm-btn" style="width:100%;">
@@ -3023,10 +5375,37 @@
       render();
     }));
 
+    shadow.querySelectorAll('[data-edit-veh]').forEach(b => b.addEventListener('click', () => {
+      const idx = Number(b.getAttribute('data-edit-veh'));
+      const v = appData.vehicles[idx];
+      if (!v) return;
+      const newName = window.prompt(`הזן כינוי לרכב ${v.plate}:`, v.name || 'רכב');
+      if (newName === null) return;
+      const cleanName = newName.trim() || 'רכב';
+      v.name = cleanName;
+      if (Array.isArray(appData.recentVehicles)) {
+        for (const rv of appData.recentVehicles) {
+          if (rv && String(rv.plate || '').trim() === String(v.plate || '').trim()) {
+            rv.name = cleanName;
+          }
+        }
+      }
+      saveData();
+      showToast('כינוי הרכב עודכן ✓');
+      render();
+    }));
+
     shadow.querySelectorAll('[data-del-veh]').forEach(b => b.addEventListener('click', () => {
       const idx = Number(b.getAttribute('data-del-veh'));
       const rem = appData.vehicles.splice(idx, 1)[0];
-      if (rem && extState.selectedVehiclePlate === rem.plate) extState.selectedVehiclePlate = appData.vehicles[0]?.plate || '';
+      if (rem) {
+        if (Array.isArray(appData.recentVehicles)) {
+          appData.recentVehicles = appData.recentVehicles.filter(x => x && String(x.plate || '').trim() !== String(rem.plate || '').trim());
+        }
+        if (extState.selectedVehiclePlate === rem.plate) {
+          extState.selectedVehiclePlate = getSortedVehicles()[0]?.plate || '';
+        }
+      }
       saveData();
       render();
     }));
@@ -3094,6 +5473,75 @@
       showToast('דוח אבחון הדף הועתק ללוח ✓');
     });
 
+    shadow.getElementById('chk-sandbox-mode').addEventListener('change', e => {
+      setSandboxMode(e.target.checked);
+      showToast(e.target.checked ? '🛡️ מצב בדיקה בטוח הופעל — 0 הודעות לקצין הרכב' : 'מצב בדיקה כובה');
+      render();
+    });
+
+    const openSimBtn = shadow.getElementById('btn-open-sim');
+    if (openSimBtn) {
+      openSimBtn.addEventListener('click', () => {
+        closeDrawer();
+        window.AndroidTrip && window.AndroidTrip.openSimulator();
+      });
+    }
+    const openRealBtn = shadow.getElementById('btn-open-real-sb');
+    if (openRealBtn) {
+      openRealBtn.addEventListener('click', () => {
+        closeDrawer();
+        window.AndroidTrip && window.AndroidTrip.openRealSmartBase();
+      });
+    }
+    const reqPermBtn = shadow.getElementById('btn-req-trip-perms');
+    if (reqPermBtn) {
+      reqPermBtn.addEventListener('click', () => {
+        window.AndroidTrip && window.AndroidTrip.requestTripPermissions();
+        showToast('מבקש הרשאות מיקום והתראות...');
+      });
+    }
+    shadow.getElementById('btn-copy-ticket-diag').addEventListener('click', async () => {
+      const meta = extractOpenTicketMeta();
+      const crew = extractCrewFromOpenTicket();
+      const telLinks = Array.from(document.querySelectorAll('a[href^="tel:"]'));
+      const btns = Array.from(document.querySelectorAll('button, [role="button"], a'))
+        .filter(b => !b.closest('#sb-qf-host') && isVisible(b))
+        .slice(0, 25)
+        .map(b => b.textContent.trim().slice(0, 40));
+      const diag = JSON.stringify({
+        v: SCRIPT_VERSION,
+        url: sanitizeUrlForLog(location.href) + (location.hash || ''),
+        meta: {
+          isTicketPage: meta.isTicketPage,
+          isFinished: meta.isFinished,
+          hasYesArrived: meta.hasYesArrived,
+          isPending: meta.isPending,
+          hasRoute: Boolean(meta.route),
+          hasPlate: Boolean(meta.plate),
+          hasStartOdo: Boolean(meta.startOdo)
+        },
+        crewCount: crew.length,
+        crewRoles: crew.map(c => ({ role: c.role, hasPhone: Boolean(c.phone) })),
+        telLinkCount: telLinks.length,
+        buttons: btns,
+        step3Debug: {
+          detectedStep: detectCurrentPageStep(),
+          hasMissionCtx: Boolean(findMissionContext()),
+          swipperViewIndex: (() => { const s = findSwipperContext(); return s && typeof s.viewIndex === 'number' ? s.viewIndex : null; })(),
+          ackCount: Array.from(document.querySelectorAll('p, span, label, div')).filter(el => !el.closest('#sb-qf-host') && el.children.length <= 2 && el.textContent.trim().includes('קראתי והבנתי')).length,
+          cbCount: Array.from(document.querySelectorAll('input[type="checkbox"]')).filter(c => !c.closest('#sb-qf-host')).length,
+          visibleSavedText: hasVisibleText('שמרנו את המשימה שלך'),
+          trace: (window.__SB_QF_STEP3_TRACE__ || []).slice(-15),
+          autopilotTrace: (window.__SB_QF_AUTOPILOT_TRACE__ || []).slice(-20)
+        },
+        phoneCacheCount: Object.keys(window.__SB_QF_PHONE_CACHE__ || {}).length,
+        apiSchemas: window.__SB_QF_API_LOG__ || [],
+        blockedWrites: window.__SB_QF_BLOCKED_LOG__ || []
+      }, null, 2);
+      await copyToClipboard(diag, 'העתק מבנה API וכרטיס:');
+      showToast('מבנה ה-API והכרטיס (ללא פרטים אישיים) הועתק ללוח ✓');
+    });
+
     shadow.getElementById('btn-toggle-adv').addEventListener('click', () => {
       extState.showAdvanced = !extState.showAdvanced;
       render();
@@ -3153,6 +5601,7 @@
   // 7. Wire Events & Auto-Hide on Login Screen
   // ---------------------------------------------------------------------------
   function syncFabVisibility() {
+    hideLegacyDemoFab();
     const url = (window.location.href || '').toLowerCase();
     const txt = document.body ? document.body.innerText : '';
     const isLoginScreen =
@@ -3165,9 +5614,12 @@
   }
 
   applyTheme();
+  syncSandboxBanner();
   syncFabVisibility();
-  window.addEventListener('hashchange', () => setTimeout(syncFabVisibility, 250));
+  tickWatcherAndHud();
+  window.addEventListener('hashchange', () => setTimeout(() => { syncFabVisibility(); tickWatcherAndHud(); }, 250));
   setInterval(syncFabVisibility, 1200);
+  setInterval(tickWatcherAndHud, 1000);
 
   fab.addEventListener('click', () => openDrawer(true));
   closeBtn.addEventListener('click', closeDrawer);
@@ -3181,6 +5633,7 @@
   });
 
   shadow.getElementById('tab-fill').addEventListener('click', () => { extState.tab = 'fill'; render(); });
+  shadow.getElementById('tab-trip').addEventListener('click', () => { extState.tab = 'trip'; render(); });
   shadow.getElementById('tab-manage').addEventListener('click', () => { extState.tab = 'manage'; render(); });
 
   shadow.querySelectorAll('.step-chip').forEach(btn => {

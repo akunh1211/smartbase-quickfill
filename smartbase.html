@@ -78,13 +78,20 @@
 </head>
 <body class="p-3 sm:p-6 flex flex-col items-center justify-start">
 
-  <div class="w-full max-w-xl mb-3 bg-white/95 backdrop-blur rounded-2xl px-3.5 py-2.5 shadow-lg border border-white/60 flex flex-wrap items-center justify-between gap-2">
-    <div class="flex items-center gap-2">
-      <span class="inline-block w-2.5 h-2.5 rounded-full bg-emerald-500"></span>
-      <span class="text-xs sm:text-sm font-bold text-slate-800">סימולציית SmartBase + תוסף מילוי מהיר</span>
+  <div class="w-full max-w-xl mb-3 bg-white/95 backdrop-blur rounded-2xl px-3.5 py-2.5 shadow-lg border border-white/60 space-y-2">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div class="flex items-center gap-2">
+        <span class="inline-block w-2.5 h-2.5 rounded-full bg-emerald-500"></span>
+        <span class="text-xs sm:text-sm font-bold text-slate-800">🧪 סימולטור SmartBase אופליין (0 הודעות לקצין הרכב)</span>
+      </div>
+      <div class="flex items-center gap-1">
+        <button id="sim-tab-requests" type="button" class="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-slate-100 text-slate-700 hover:bg-slate-200 transition">עדכונים</button>
+        <button id="sim-tab-wizard" type="button" class="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-[#5b4ce6] text-white transition">מילוי כרטיס</button>
+        <button id="sim-tab-ticket" type="button" class="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-slate-100 text-slate-700 hover:bg-slate-200 transition">כרטיס פתוח</button>
+      </div>
     </div>
 
-    <div class="flex items-center gap-1.5" role="tablist" aria-label="מעבר בין שלבי כרטיס העבודה">
+    <div id="sim-wizard-nav" class="flex items-center gap-1.5" role="tablist" aria-label="מעבר בין שלבי כרטיס העבודה">
       <button id="nav-step-1" type="button" class="px-3 py-1.5 rounded-xl text-xs font-bold transition bg-[#5b4ce6] text-white shadow-sm">
         שלב 1: נסיעה
       </button>
@@ -98,6 +105,32 @@
   </div>
 
   <main class="w-full max-w-xl bg-white rounded-3xl shadow-2xl border border-white/70 overflow-hidden mb-24">
+    <!-- מסך עדכונים (רשימת כרטיסים) -->
+    <section id="requests-view" class="hidden min-h-[70vh] bg-slate-50 flex flex-col">
+      <header class="px-5 py-4 bg-white border-b border-slate-100 flex items-center justify-between">
+        <span class="w-8"></span>
+        <h1 class="text-lg font-extrabold text-slate-900">עדכונים</h1>
+        <button id="btn-sim-seed-pending" type="button" class="text-[11px] font-bold text-[#5b4ce6] bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1.5 rounded-xl transition">+ דמה בהמתנה</button>
+      </header>
+      <div id="requests-list" class="p-4 space-y-3 flex-1 pb-24"></div>
+      <div class="sticky bottom-0 bg-white border-t border-slate-200 px-6 py-2.5 flex items-center justify-around">
+        <button id="btn-nav-profile" type="button" class="flex flex-col items-center gap-0.5 text-slate-500 text-xs font-bold">
+          <span>👤</span><span>פרופיל</span>
+        </button>
+        <button id="btn-nav-updates" type="button" class="flex flex-col items-center gap-0.5 text-[#5b4ce6] text-xs font-extrabold">
+          <span>📥</span><span>עדכונים</span>
+        </button>
+      </div>
+      <button id="btn-new-action-fab" type="button" class="fixed bottom-16 right-5 z-40 bg-[#5b4ce6] hover:bg-[#4939d4] text-white font-extrabold text-sm px-5 py-3 rounded-full shadow-xl flex items-center gap-2 transition">
+        <span class="text-lg leading-none">+</span>
+        <span>פעולה חדשה</span>
+      </button>
+    </section>
+
+    <!-- מסך כרטיס פתוח / פרטי נסיעה -->
+    <section id="ticket-detail-view" class="hidden min-h-[70vh] bg-slate-50 flex flex-col"></section>
+
+    <div id="wizard-view">
     <header class="px-5 pt-4 pb-3 border-b border-slate-100 bg-white">
       <div class="flex items-center justify-between">
         <button id="btn-top-back" type="button" class="w-9 h-9 rounded-full hover:bg-slate-100 flex items-center justify-center text-slate-600 transition" title="חזרה">
@@ -333,10 +366,55 @@
         </button>
       </div>
     </section>
+    </div>
   </main>
 
+  <!-- תפריט פעולה חדשה -->
+  <div id="new-action-sheet" class="hidden fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-sm flex items-end justify-center p-0 sm:p-4">
+    <div class="bg-white w-full max-w-md rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl space-y-3">
+      <div class="flex items-center justify-between border-b border-slate-100 pb-2.5">
+        <h3 class="text-sm font-extrabold text-slate-900">בחירת פעולה</h3>
+        <button id="btn-close-action-sheet" type="button" class="w-8 h-8 rounded-full hover:bg-slate-100 text-slate-500 font-bold">✕</button>
+      </div>
+      <button id="btn-action-new-ticket" type="button" class="w-full flex items-center justify-between p-3.5 rounded-2xl bg-indigo-50 hover:bg-indigo-100 text-indigo-950 font-extrabold text-sm transition">
+        <span>🚗 מילוי כרטיס עבודה</span>
+        <span>←</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- חלונית אישור פתיחת כרטיס -->
+  <div id="opened-confirm-modal" role="dialog" class="hidden fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-white w-full max-w-sm rounded-3xl p-5 shadow-2xl text-center space-y-3">
+      <div class="w-12 h-12 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto text-2xl font-black">✓</div>
+      <h3 class="text-base font-extrabold text-slate-900">הכרטיס נפתח בהצלחה!</h3>
+      <p id="opened-confirm-desc" class="text-xs text-slate-600 leading-relaxed">כרטיס העבודה נשלח ונמצא כעת בהמתנה לחתימות הצוות בעמוד "עדכונים".</p>
+      <button id="btn-opened-confirm-ok" type="button" class="w-full py-3 rounded-2xl bg-[#5b4ce6] hover:bg-[#4939d4] text-white font-bold text-sm shadow-lg transition">
+        אישור
+      </button>
+    </div>
+  </div>
+
+  <!-- חלונית סגירת כרטיס (כן הגעתי) -->
+  <div id="close-ticket-modal" role="dialog" class="hidden fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-white w-full max-w-sm rounded-3xl p-5 shadow-2xl space-y-4">
+      <div class="flex items-center justify-between border-b border-slate-100 pb-2.5">
+        <h3 class="text-base font-extrabold text-slate-900">סיום נסיעה וסגירת כרטיס</h3>
+        <button id="btn-close-end-modal" type="button" class="w-8 h-8 rounded-full hover:bg-slate-100 text-slate-500 font-bold">✕</button>
+      </div>
+      <div>
+        <label for="input-end-odometer" class="block text-sm font-bold text-slate-900 mb-1.5">הזנת קילומטראז' סופי</label>
+        <input id="input-end-odometer" type="text" inputmode="numeric" placeholder='ק"מ סופי (למשל: 13801)' class="w-full bg-transparent border-b-2 border-[#5b4ce6] py-2 text-base font-extrabold text-slate-900 outline-none" />
+        <p id="end-odo-error" class="hidden text-xs font-semibold text-rose-600 mt-1">יש להזין ק"מ סופי תקין</p>
+      </div>
+      <button id="btn-confirm-end-trip" type="button" class="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm shadow-lg transition">
+        סיום נסיעה
+      </button>
+    </div>
+  </div>
+
   <!-- חלונית חתימה -->
-  <div id="sign-modal" class="hidden fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
+  <div id="sign-modal" role="dialog" class="hidden fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
     <div class="bg-white w-full max-w-md rounded-3xl p-5 shadow-2xl space-y-4">
       <div class="flex items-center justify-between border-b border-slate-100 pb-3">
         <h3 class="text-base font-extrabold text-slate-900">חתימה דיגיטלית</h3>
@@ -364,13 +442,13 @@
       </div>
 
       <button id="btn-save-sign-modal" type="button" class="w-full py-3 rounded-2xl bg-[#5b4ce6] hover:bg-[#4939d4] text-white font-bold text-sm shadow-lg transition">
-        שמירה
+        שמירה והתחלת נסיעה
       </button>
     </div>
   </div>
 
-  <!-- כפתור צף -->
-  <button id="ext-fab" type="button" class="quickfill-fab">
+  <!-- כפתור צף (מוסתר לטובת תוסף המילוי המהיר העדכני) -->
+  <button id="ext-fab" type="button" class="quickfill-fab" style="display:none !important;">
     <span>⚡</span>
     <span>מילוי מהיר</span>
   </button>
@@ -1650,6 +1728,546 @@
         updateStep3Summary();
         closeSignModal();
         showToast(`נשמרו חתימה וקילומטראז' (${cleanOdo})`);
+        createAndOpenSimTicket();
+      });
+
+      // -----------------------------------------------------------------------
+      // Full-Lifecycle Offline Simulator: Requests List, Open Ticket, Close
+      // -----------------------------------------------------------------------
+      const SIM_TICKETS_KEY = 'sb_sim_tickets_v1';
+      const requestsView = document.getElementById('requests-view');
+      const requestsListEl = document.getElementById('requests-list');
+      const ticketDetailView = document.getElementById('ticket-detail-view');
+      const wizardView = document.getElementById('wizard-view');
+      const simWizardNav = document.getElementById('sim-wizard-nav');
+      const simTabRequests = document.getElementById('sim-tab-requests');
+      const simTabWizard = document.getElementById('sim-tab-wizard');
+      const simTabTicket = document.getElementById('sim-tab-ticket');
+      const newActionSheet = document.getElementById('new-action-sheet');
+      const openedConfirmModal = document.getElementById('opened-confirm-modal');
+      const closeTicketModal = document.getElementById('close-ticket-modal');
+      const inputEndOdometer = document.getElementById('input-end-odometer');
+      const endOdoError = document.getElementById('end-odo-error');
+
+      function getDefaultSimTickets() {
+        return [
+          {
+            id: '7890431',
+            date: '25/11/2026',
+            dotDate: '25.11.2026',
+            startTime: '17:40',
+            endTime: '18:06',
+            origin: 'בית הלל',
+            stop: 'מרחב צפון',
+            dest: 'כרמיאל',
+            purpose: 'תפקיד',
+            tripType: 'נסיעה מנהלתית',
+            plate: '53081604',
+            startOdo: '13733',
+            endOdo: '13801',
+            fuelCode: '7738',
+            status: 'הסתיימה',
+            pendingAllSignedOnRefresh: false,
+            waitRefreshOnly: true,
+            crew: [
+              { name: 'שלמה עזרן', role: 'נהג', phone: '0502419811', note: 'ציון בענ"א: 84, נהג 185 ק"מ בחודש נובמבר' },
+              { name: 'שי חייאב', role: 'מפקד משלח', phone: '0526184420' },
+              { name: 'שי חייאב', role: 'מפקד משימה', phone: '0526184420' }
+            ]
+          }
+        ];
+      }
+
+      function loadSimTickets() {
+        try {
+          const parsed = JSON.parse(localStorage.getItem(SIM_TICKETS_KEY));
+          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        } catch (_) {}
+        const def = getDefaultSimTickets();
+        try { localStorage.setItem(SIM_TICKETS_KEY, JSON.stringify(def)); } catch (_) {}
+        return def;
+      }
+
+      let simTickets = loadSimTickets();
+      let activeSimView = 'wizard';
+      let activeTicketId = simTickets[0]?.id || '7890431';
+
+      function saveSimTickets() {
+        try { localStorage.setItem(SIM_TICKETS_KEY, JSON.stringify(simTickets)); } catch (_) {}
+      }
+
+      function formatNowParts() {
+        const d = new Date();
+        const pad = n => String(n).padStart(2, '0');
+        return {
+          date: `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}`,
+          dotDate: `${pad(d.getDate())}.${pad(d.getMonth() + 1)}.${d.getFullYear()}`,
+          time: `${pad(d.getHours())}:${pad(d.getMinutes())}`
+        };
+      }
+
+      function createAndOpenSimTicket() {
+        const originVal = inputOrigin.value.trim() || extState.quickOrigin.trim() || 'בית הלל';
+        const stopVal = (formState.hasStop ? inputStop.value.trim() : '') || extState.quickStop.trim() || '';
+        const destVal = inputDest.value.trim() || extState.quickDest.trim() || 'כרמיאל';
+        const purposeVal = inputPurpose.value || extState.quickPurpose || 'תפקיד';
+        const plateVal = inputPlate.value.trim() || extState.selectedVehiclePlate || '53081604';
+        const driverId = inputDriverId.value.trim() || appData.myId || '301234567';
+        const cmdId = inputCmdId.value.trim() || appData.myId || '301234567';
+        const dispId = inputDispId.value.trim() || appData.people[0]?.id || '029481726';
+
+        if (originVal && destVal) autoSaveRouteIfNew(originVal, stopVal, destVal, purposeVal, formState.tripType || 'נסיעה מנהלתית');
+        if (purposeVal && !formState.purposeRecordedForTicket) {
+          recordPurposeUsage(purposeVal);
+          formState.purposeRecordedForTicket = true;
+          populatePurposeSelect(purposeVal);
+        }
+        if (plateVal && formState.odometer) {
+          if (!appData.lastOdometers || typeof appData.lastOdometers !== 'object') appData.lastOdometers = {};
+          appData.lastOdometers[plateVal] = formState.odometer;
+          saveData();
+        }
+
+        const now = formatNowParts();
+        const driverName = resolveSmartBaseNameById(driverId) || 'נהג ראשי';
+        const cmdName = resolveSmartBaseNameById(cmdId) || 'מפקד משימה';
+        const dispName = resolveSmartBaseNameById(dispId) || 'דני משלח';
+        const dispPhone = inputDispPhone.value.trim() || `050-2${dispId.slice(-4, -2)}-${dispId.slice(-2)}00`;
+        const newId = String(Math.floor(4700000 + Math.random() * 490000));
+
+        const ticket = {
+          id: newId,
+          date: now.date,
+          dotDate: now.dotDate,
+          startTime: now.time,
+          endTime: '',
+          origin: originVal,
+          stop: stopVal,
+          dest: destVal,
+          purpose: purposeVal,
+          tripType: formState.tripType || 'נסיעה מנהלתית',
+          plate: plateVal,
+          startOdo: formState.odometer || '13733',
+          endOdo: '',
+          fuelCode: '7738',
+          status: 'בהמתנה',
+          pendingAllSignedOnRefresh: false,
+          waitRefreshOnly: true,
+          crew: [
+            { name: driverName === 'משתמש מחובר (אני)' ? 'שלמה עזרן' : driverName, role: 'נהג', phone: '0502419811' },
+            { name: dispName, role: 'מפקד משלח', phone: dispPhone.replace(/\D/g, '') },
+            { name: cmdName === 'משתמש מחובר (אני)' ? 'שלמה עזרן' : cmdName, role: 'מפקד משימה', phone: '0526184420' }
+          ]
+        };
+
+        simTickets.unshift(ticket);
+        activeTicketId = newId;
+        saveSimTickets();
+        openedConfirmModal.classList.remove('hidden');
+      }
+
+      function createSamplePendingTicket() {
+        const now = formatNowParts();
+        const newId = String(Math.floor(4700000 + Math.random() * 490000));
+        const ticket = {
+          id: newId,
+          date: now.date,
+          dotDate: now.dotDate,
+          startTime: now.time,
+          endTime: '',
+          origin: 'בית הלל',
+          stop: 'מרחב צפון',
+          dest: 'כרמיאל',
+          purpose: 'תפקיד',
+          tripType: 'נסיעה מנהלתית',
+          plate: '53081604',
+          startOdo: '13733',
+          endOdo: '',
+          fuelCode: '7738',
+          status: 'בהמתנה',
+          pendingAllSignedOnRefresh: false,
+          waitRefreshOnly: true,
+          crew: [
+            { name: 'שלמה עזרן', role: 'נהג', phone: '0502419811' },
+            { name: 'דני משלח', role: 'מפקד משלח', phone: '0502948172' },
+            { name: 'שי חייאב', role: 'מפקד משימה', phone: '0526184420' }
+          ]
+        };
+        simTickets.unshift(ticket);
+        activeTicketId = newId;
+        saveSimTickets();
+        renderRequestsList();
+        showToast('נוצר כרטיס דמה בהמתנה ✓');
+      }
+
+      function renderRequestsList() {
+        simTickets = loadSimTickets();
+        requestsListEl.innerHTML = simTickets.map(t => {
+          const badgeClass = t.status === 'בהמתנה'
+            ? 'bg-amber-100 text-amber-700'
+            : t.status === 'בנסיעה'
+              ? 'bg-indigo-100 text-indigo-700'
+              : 'bg-emerald-100 text-emerald-700';
+          const dotColor = t.status === 'בהמתנה'
+            ? 'bg-amber-500'
+            : t.status === 'בנסיעה'
+              ? 'bg-indigo-500'
+              : 'bg-emerald-500';
+          const driver = (t.crew || []).find(c => c.role === 'נהג')?.name || 'שלמה עזרן';
+          return `
+            <div data-sim-ticket-card="${escapeHtml(t.id)}" role="button" tabindex="0" class="bg-white rounded-2xl p-4 shadow-sm border border-slate-100 hover:border-indigo-300 cursor-pointer transition space-y-2">
+              <div class="flex items-center justify-between">
+                <div class="flex items-center gap-2.5">
+                  <span class="w-9 h-9 rounded-full bg-slate-100 flex items-center justify-center text-lg">🚗</span>
+                  <span class="text-base font-extrabold text-slate-900">נסיעה ${escapeHtml(t.id)}</span>
+                </div>
+                <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-extrabold ${badgeClass}">
+                  <span class="w-2 h-2 rounded-full ${dotColor}"></span>
+                  <span>${escapeHtml(t.status)}</span>
+                </span>
+              </div>
+              <div class="text-xs text-slate-700 space-y-1 pr-1 font-medium">
+                <div>תאריך - ${escapeHtml(t.date)}</div>
+                <div>שעת התחלה - ${escapeHtml(t.startTime)}</div>
+                <div>מסלול הנסיעה - ${escapeHtml(t.origin)} ← ${escapeHtml(t.dest)}</div>
+                <div>שם הנהג - ${escapeHtml(driver)}</div>
+              </div>
+              ${t.status === 'בהמתנה' ? `
+                <div class="pt-2 border-t border-slate-100 text-xs font-semibold text-slate-600">
+                  מחכה לחתימה של המפקד משלח
+                </div>
+              ` : t.status === 'בנסיעה' ? `
+                <div class="pt-2 border-t border-slate-100 flex items-center justify-between text-xs">
+                  <span class="font-semibold text-slate-600">הגעת ליעד?</span>
+                  <button type="button" data-sim-yes-arrived="${escapeHtml(t.id)}" class="font-extrabold text-[#5b4ce6] hover:underline px-2 py-0.5 rounded-lg hover:bg-indigo-50">
+                    כן, הגעתי
+                  </button>
+                </div>
+              ` : ''}
+            </div>
+          `;
+        }).join('');
+
+        requestsListEl.querySelectorAll('[data-sim-yes-arrived]').forEach(btn => {
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const id = btn.getAttribute('data-sim-yes-arrived');
+            const t = simTickets.find(x => x.id === id);
+            if (!t) return;
+            activeTicketId = id;
+            inputEndOdometer.value = t.endOdo || t.startOdo || '';
+            endOdoError.classList.add('hidden');
+            closeTicketModal.classList.remove('hidden');
+          });
+        });
+
+        requestsListEl.querySelectorAll('[data-sim-ticket-card]').forEach(card => {
+          card.addEventListener('click', () => {
+            activeTicketId = card.getAttribute('data-sim-ticket-card');
+            setSimView('ticket', true);
+          });
+        });
+      }
+
+      function renderTicketDetail(applyPendingRefresh) {
+        simTickets = loadSimTickets();
+        let t = simTickets.find(x => x.id === activeTicketId) || simTickets[0];
+        if (!t) return;
+        activeTicketId = t.id;
+
+        if (applyPendingRefresh && t.pendingAllSignedOnRefresh && t.status === 'בהמתנה') {
+          t.status = 'בנסיעה';
+          t.pendingAllSignedOnRefresh = false;
+          saveSimTickets();
+        }
+
+        const isPending = t.status === 'בהמתנה';
+        const isActive = t.status === 'בנסיעה';
+        const isDone = t.status === 'הסתיימה';
+
+        ticketDetailView.innerHTML = `
+          <header class="px-4 py-3.5 bg-white border-b border-slate-100 flex items-center justify-between">
+            <button id="btn-ticket-back" type="button" class="w-9 h-9 rounded-full hover:bg-slate-100 flex items-center justify-center text-slate-700 font-bold">→</button>
+            <h1 class="text-base font-extrabold text-slate-900">נסיעה ל${escapeHtml(t.dest)}</h1>
+            <span class="w-9 text-center text-slate-400 font-bold">⋮</span>
+          </header>
+
+          <div class="p-4 space-y-3.5 pb-24">
+            <!-- פקדי בדיקה של הסימולטור -->
+            <div class="rounded-2xl border-2 border-dashed border-indigo-300 bg-indigo-50/70 p-3 space-y-2">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-extrabold text-indigo-950">🧪 פקדי בדיקת סימולטור</span>
+                <span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-white text-indigo-700 border border-indigo-200">${escapeHtml(t.status)}</span>
+              </div>
+              <label class="flex items-center gap-2 text-[11px] font-bold text-slate-700 cursor-pointer">
+                <input id="sim-chk-wait-refresh" type="checkbox" ${t.waitRefreshOnly !== false ? 'checked' : ''} class="accent-[#5b4ce6]" />
+                <span>הצג "כן, הגעתי" רק אחרי רענון דף (כמו SmartBase האמיתי)</span>
+              </label>
+              <div class="grid grid-cols-3 gap-1.5">
+                <button id="sim-btn-all-signed" type="button" class="py-2 px-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold transition">✅ כולם חתמו</button>
+                <button id="sim-btn-add-km" type="button" class="py-2 px-2 rounded-xl bg-[#5b4ce6] hover:bg-[#4939d4] text-white text-[11px] font-extrabold transition">🛣️ +5 ק"מ GPS</button>
+                <button id="sim-btn-idle-30" type="button" class="py-2 px-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-[11px] font-extrabold transition">⏸️ עצירה 30 דק'</button>
+              </div>
+            </div>
+
+            <!-- כרטיס סטטוס הבקשה -->
+            <div class="bg-white rounded-2xl p-4 shadow-sm border border-slate-100 space-y-4">
+              <div class="flex items-center justify-between">
+                <h2 class="text-sm font-extrabold text-slate-900">סטטוס הבקשה</h2>
+                <span class="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center text-sm">📋</span>
+              </div>
+              <div class="px-4 flex items-center justify-between relative">
+                <div class="absolute top-3.5 right-10 left-10 h-0.5 bg-slate-200"></div>
+                <div class="relative z-10 flex flex-col items-center gap-1">
+                  <span class="w-7 h-7 rounded-full ${isPending ? 'bg-[#5b4ce6] text-white' : 'bg-indigo-100 text-[#5b4ce6]'} text-xs font-bold flex items-center justify-center">✓</span>
+                  <span class="text-[11px] font-semibold text-slate-600">ממתינה לאישור</span>
+                </div>
+                <div class="relative z-10 flex flex-col items-center gap-1">
+                  <span class="w-7 h-7 rounded-full ${isActive ? 'bg-[#5b4ce6] text-white' : isDone ? 'bg-indigo-100 text-[#5b4ce6]' : 'bg-slate-200 text-slate-400'} text-xs font-bold flex items-center justify-center">${isActive || isDone ? '✓' : '2'}</span>
+                  <span class="text-[11px] font-semibold text-slate-600">בנסיעה</span>
+                </div>
+                <div class="relative z-10 flex flex-col items-center gap-1">
+                  <span class="w-7 h-7 rounded-full ${isDone ? 'bg-emerald-500 text-white' : 'bg-slate-200 text-slate-400'} text-xs font-bold flex items-center justify-center">${isDone ? '✓' : '3'}</span>
+                  <span class="text-[11px] font-semibold text-slate-600">הסתיימה</span>
+                </div>
+              </div>
+              ${isPending ? `
+                <div class="text-center text-xs font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded-xl py-2 px-3">
+                  ⏳ ממתין לחתימת מפקד משלח (${t.pendingAllSignedOnRefresh ? 'מוכן לרענון הדף!' : 'טרם נחתם'})
+                </div>
+              ` : ''}
+            </div>
+
+            <!-- פרטי הנסיעה + זמנים + מיקום + רכב + צוות -->
+            <div class="bg-white rounded-2xl p-4 shadow-sm border border-slate-100 space-y-4">
+              <div class="space-y-2">
+                <div class="flex items-center justify-between">
+                  <h2 class="text-sm font-extrabold text-slate-900">פרטי הנסיעה</h2>
+                  <span class="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center text-sm">🪪</span>
+                </div>
+                <div class="text-xs text-slate-700 space-y-1">
+                  <div><span class="font-bold text-slate-900">מטרה</span> &nbsp; ${escapeHtml(t.purpose)}</div>
+                  <div><span class="font-bold text-slate-900">מס' נסיעה</span> &nbsp; ${escapeHtml(t.id)}</div>
+                </div>
+              </div>
+
+              <hr class="border-slate-100" />
+
+              <div class="space-y-2">
+                <div class="flex items-center justify-between">
+                  <h2 class="text-sm font-extrabold text-slate-900">זמני הנסיעה</h2>
+                  <span class="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center text-sm">📅</span>
+                </div>
+                <div class="text-xs text-slate-700 space-y-1">
+                  <div><span class="font-bold text-slate-900">תאריך</span> &nbsp; ${escapeHtml(t.dotDate || t.date)}</div>
+                  <div><span class="font-bold text-slate-900">התחלה</span> &nbsp; ${escapeHtml(t.startTime)}</div>
+                  ${t.endTime ? `<div><span class="font-bold text-slate-900">סיום</span> &nbsp; ${escapeHtml(t.endTime)}</div>` : ''}
+                </div>
+              </div>
+
+              <hr class="border-slate-100" />
+
+              <div class="space-y-2">
+                <div class="flex items-center justify-between">
+                  <h2 class="text-sm font-extrabold text-slate-900">מיקום</h2>
+                  <span class="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center text-sm">📍</span>
+                </div>
+                <div class="text-xs font-semibold text-slate-800 space-y-2 pr-1">
+                  <div>◎ &nbsp; ${escapeHtml(t.origin)}</div>
+                  ${t.stop ? `<div>• &nbsp; ${escapeHtml(t.stop)}</div>` : ''}
+                  <div>⌖ &nbsp; ${escapeHtml(t.dest)}</div>
+                </div>
+              </div>
+
+              <hr class="border-slate-100" />
+
+              <div class="space-y-2">
+                <div class="flex items-center justify-between">
+                  <h2 class="text-sm font-extrabold text-slate-900">פרטי הרכב</h2>
+                  <span class="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center text-sm">🚗</span>
+                </div>
+                <div class="text-xs text-slate-700 space-y-1">
+                  <div><span class="font-bold text-slate-900">מספר רכב</span> &nbsp; ${escapeHtml(t.plate)}</div>
+                  <div><span class="font-bold text-slate-900">ק"מ התחלתי</span> &nbsp; ${escapeHtml(t.startOdo)}</div>
+                  ${t.endOdo ? `<div><span class="font-bold text-slate-900">ק"מ סופי</span> &nbsp; ${escapeHtml(t.endOdo)}</div>` : ''}
+                  <div><span class="font-bold text-slate-900">קוד דלקן</span> &nbsp; ${escapeHtml(t.fuelCode || '7738')}</div>
+                </div>
+              </div>
+
+              <hr class="border-slate-100" />
+
+              <div class="space-y-3">
+                <div class="flex items-center justify-between">
+                  <h2 class="text-sm font-extrabold text-slate-900">צוות משימה</h2>
+                  <span class="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center text-sm">👥</span>
+                </div>
+                <div class="space-y-2.5">
+                  ${(t.crew || []).map(member => `
+                    <div class="flex items-center justify-between gap-2 bg-slate-50/70 rounded-xl px-2.5 py-2">
+                      <div class="flex items-center gap-2.5">
+                        <span class="w-9 h-9 rounded-full bg-slate-200 flex items-center justify-center text-slate-500 text-sm">👤</span>
+                        <div>
+                          <div class="text-xs font-extrabold text-slate-900">${escapeHtml(member.name)}</div>
+                          <div class="text-[11px] font-semibold text-slate-500">${escapeHtml(member.role)}</div>
+                          ${member.note ? `<div class="text-[10px] font-bold text-emerald-700 mt-0.5">${escapeHtml(member.note)}</div>` : ''}
+                        </div>
+                      </div>
+                      <a href="tel:${escapeHtml(member.phone)}" aria-label="התקשר אל ${escapeHtml(member.name)}" class="w-9 h-9 rounded-full bg-indigo-100 hover:bg-indigo-200 text-[#5b4ce6] flex items-center justify-center text-base shrink-0 transition" title="${escapeHtml(member.phone)}">
+                        📞
+                      </a>
+                    </div>
+                  `).join('')}
+                </div>
+              </div>
+              ${isActive ? `
+                <hr class="border-slate-100" />
+                <div class="flex items-center justify-between pt-1">
+                  <span class="text-xs font-bold text-slate-700">הגעת ליעד?</span>
+                  <button id="btn-yes-arrived" type="button" class="px-4 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-[#5b4ce6] font-extrabold text-sm transition">
+                    כן, הגעתי
+                  </button>
+                </div>
+              ` : ''}
+            </div>
+          </div>
+        `;
+
+        document.getElementById('btn-ticket-back').addEventListener('click', () => setSimView('requests', true));
+
+        const waitChk = document.getElementById('sim-chk-wait-refresh');
+        waitChk.addEventListener('change', () => {
+          t.waitRefreshOnly = waitChk.checked;
+          saveSimTickets();
+        });
+
+        document.getElementById('sim-btn-all-signed').addEventListener('click', () => {
+          if (t.waitRefreshOnly !== false) {
+            t.pendingAllSignedOnRefresh = true;
+            saveSimTickets();
+            renderTicketDetail(false);
+            showToast('הצוות חתם בשרת! יופיע "כן הגעתי" ברענון הדף הבא');
+          } else {
+            t.status = 'בנסיעה';
+            t.pendingAllSignedOnRefresh = false;
+            saveSimTickets();
+            renderTicketDetail(false);
+            showToast('✅ סטטוס עודכן ל"בנסיעה" — הופיע "כן, הגעתי"');
+          }
+        });
+
+        document.getElementById('sim-btn-add-km').addEventListener('click', () => {
+          if (window.AndroidTrip && typeof window.AndroidTrip.simulateAddKm === 'function') {
+            window.AndroidTrip.simulateAddKm(5);
+            showToast('🛣️ נוספו +5 ק"מ מדומים ל-GPS');
+          } else if (typeof window.__SB_QF_SIM_ADD_KM__ === 'function') {
+            window.__SB_QF_SIM_ADD_KM__(5);
+          } else {
+            showToast('🛣️ הפעל נסיעה ("כן הגעתי") כדי לצבור ק"מ');
+          }
+        });
+
+        document.getElementById('sim-btn-idle-30').addEventListener('click', () => {
+          if (window.AndroidTrip && typeof window.AndroidTrip.simulateIdleAlert === 'function') {
+            window.AndroidTrip.simulateIdleAlert();
+            showToast('⏸️ הופעלה התראת עצירה של 30 דקות');
+          } else if (typeof window.__SB_QF_SIM_IDLE__ === 'function') {
+            window.__SB_QF_SIM_IDLE__();
+          } else {
+            showToast('⏸️ הפעל נסיעה ("כן הגעתי") כדי לדמות התראת עצירה');
+          }
+        });
+
+        const yesBtn = document.getElementById('btn-yes-arrived');
+        if (yesBtn) {
+          yesBtn.addEventListener('click', () => {
+            inputEndOdometer.value = t.endOdo || t.startOdo || '';
+            endOdoError.classList.add('hidden');
+            closeTicketModal.classList.remove('hidden');
+          });
+        }
+      }
+
+      window.__SIM_REFRESH_TICKET__ = () => renderTicketDetail(true);
+
+      function setSimView(view, updateHash) {
+        activeSimView = view;
+        requestsView.classList.toggle('hidden', view !== 'requests');
+        ticketDetailView.classList.toggle('hidden', view !== 'ticket');
+        wizardView.classList.toggle('hidden', view !== 'wizard');
+        simWizardNav.classList.toggle('hidden', view !== 'wizard');
+
+        const activeTab = 'px-2.5 py-1 rounded-lg text-[11px] font-bold bg-[#5b4ce6] text-white transition';
+        const idleTab = 'px-2.5 py-1 rounded-lg text-[11px] font-bold bg-slate-100 text-slate-700 hover:bg-slate-200 transition';
+        simTabRequests.className = view === 'requests' ? activeTab : idleTab;
+        simTabWizard.className = view === 'wizard' ? activeTab : idleTab;
+        simTabTicket.className = view === 'ticket' ? activeTab : idleTab;
+
+        if (updateHash) {
+          if (view === 'requests') location.hash = '#/home/requests';
+          else if (view === 'wizard') location.hash = '#/new/drivingTask';
+          else if (view === 'ticket') location.hash = `#/task/${activeTicketId}`;
+        }
+
+        if (view === 'requests') renderRequestsList();
+        else if (view === 'ticket') renderTicketDetail(true);
+      }
+
+      function syncViewFromHash() {
+        const h = location.hash || '';
+        if (h.startsWith('#/home/requests')) {
+          setSimView('requests', false);
+        } else if (h.startsWith('#/task/') || h.startsWith('#/ticket/')) {
+          const id = h.replace(/^#\/(task|ticket)\//, '').trim();
+          if (id) activeTicketId = id;
+          setSimView('ticket', false);
+        } else if (h.startsWith('#/new/drivingTask')) {
+          setSimView('wizard', false);
+        }
+      }
+
+      window.addEventListener('hashchange', syncViewFromHash);
+
+      simTabRequests.addEventListener('click', () => setSimView('requests', true));
+      simTabWizard.addEventListener('click', () => setSimView('wizard', true));
+      simTabTicket.addEventListener('click', () => setSimView('ticket', true));
+
+      document.getElementById('btn-sim-seed-pending').addEventListener('click', createSamplePendingTicket);
+      document.getElementById('btn-new-action-fab').addEventListener('click', () => newActionSheet.classList.remove('hidden'));
+      document.getElementById('btn-close-action-sheet').addEventListener('click', () => newActionSheet.classList.add('hidden'));
+      newActionSheet.addEventListener('click', (e) => { if (e.target === newActionSheet) newActionSheet.classList.add('hidden'); });
+      document.getElementById('btn-action-new-ticket').addEventListener('click', () => {
+        newActionSheet.classList.add('hidden');
+        resetFormFields();
+        setStep(1);
+        setSimView('wizard', true);
+      });
+
+      document.getElementById('btn-opened-confirm-ok').addEventListener('click', () => {
+        openedConfirmModal.classList.add('hidden');
+        setSimView('requests', true);
+      });
+
+      document.getElementById('btn-close-end-modal').addEventListener('click', () => closeTicketModal.classList.add('hidden'));
+      closeTicketModal.addEventListener('click', (e) => { if (e.target === closeTicketModal) closeTicketModal.classList.add('hidden'); });
+      document.getElementById('btn-confirm-end-trip').addEventListener('click', () => {
+        const cleanEnd = inputEndOdometer.value.replace(/\D/g, '');
+        if (!cleanEnd) {
+          endOdoError.classList.remove('hidden');
+          inputEndOdometer.focus();
+          return;
+        }
+        simTickets = loadSimTickets();
+        const t = simTickets.find(x => x.id === activeTicketId);
+        if (t) {
+          t.endOdo = cleanEnd;
+          t.endTime = formatNowParts().time;
+          t.status = 'הסתיימה';
+          t.pendingAllSignedOnRefresh = false;
+          saveSimTickets();
+        }
+        closeTicketModal.classList.add('hidden');
+        renderTicketDetail(false);
+        showToast(`✓ כרטיס נסגר בהצלחה (ק"מ סופי: ${cleanEnd})`);
       });
 
       document.getElementById('btn-submit-ticket').addEventListener('click', () => {
@@ -1701,6 +2319,7 @@
         flashElement(submitConfirmationCard);
         submitConfirmationCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         showToast('כרטיס העבודה נשלח בהצלחה ✓');
+        createAndOpenSimTicket();
       });
 
       document.getElementById('btn-new-ticket-after-submit').addEventListener('click', () => {
@@ -1724,7 +2343,16 @@
       populatePurposeSelect();
       updateStep3Summary();
       setStep(1);
+      syncViewFromHash();
     })();
+  </script>
+  <script>
+    if (!location.href.startsWith('file:///android_asset/') && !window.__SMARTBASE_QUICKFILL_LOADED__) {
+      const s = document.createElement('script');
+      s.src = './smartbase-quickfill.user.js';
+      s.onerror = () => {};
+      document.body.appendChild(s);
+    }
   </script>
 </body>
 </html>
