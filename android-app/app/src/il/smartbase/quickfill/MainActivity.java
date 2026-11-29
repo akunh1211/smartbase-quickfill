@@ -6,6 +6,7 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
@@ -25,6 +26,7 @@ import android.widget.FrameLayout;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -33,14 +35,18 @@ import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 public class MainActivity extends Activity {
 
     private static final String START_URL = "https://smartbase.digital.idf.il/#/home/requests";
     private static final String SIMULATOR_URL = "file:///android_asset/simulator.html";
-    private static final String OTA_SCRIPT_URL = "https://raw.githubusercontent.com/akunh1211/smartbase-quickfill/main/smartbase-quickfill.user.js";
+    private static final String OTA_MANIFEST_URL = "https://raw.githubusercontent.com/akunh1211/smartbase-quickfill/release/ota/latest.json";
+    private static final int OTA_MANIFEST_MAX_BYTES = 64 * 1024;
+    private static final int OTA_SCRIPT_MAX_BYTES = 5 * 1024 * 1024;
     private static final String PREFS_NAME = "sb_quickfill_prefs";
     private static final String OTA_FILE_NAME = "quickfill_latest.js";
     private static final int REQ_TRIP_PERMS = 1001;
@@ -505,7 +511,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    private int[] parseScriptVersion(String content) {
+    static int[] parseScriptVersion(String content) {
         if (content == null) return new int[]{0, 0, 0};
         String marker = "const SCRIPT_VERSION = '";
         int idx = content.indexOf(marker);
@@ -524,11 +530,144 @@ public class MainActivity extends Activity {
         return ver;
     }
 
-    private int compareVersions(int[] a, int[] b) {
+    static int[] parseVersionStringStrict(String raw) {
+        if (raw == null) return null;
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty() || trimmed.length() > 20) return null;
+        String[] parts = trimmed.split("\\.", -1);
+        if (parts.length < 2 || parts.length > 3) return null;
+        int[] ver = new int[]{0, 0, 0};
+        for (int i = 0; i < parts.length; i++) {
+            if (parts[i].isEmpty() || !parts[i].matches("[0-9]+")) {
+                return null;
+            }
+            try {
+                ver[i] = Integer.parseInt(parts[i]);
+            } catch (NumberFormatException e) {
+                return null;
+            }
+        }
+        return ver;
+    }
+
+    static int compareVersions(int[] a, int[] b) {
         for (int i = 0; i < 3; i++) {
             if (a[i] != b[i]) return Integer.compare(a[i], b[i]);
         }
         return 0;
+    }
+
+    static boolean isValidSha256Hex(String s) {
+        if (s == null || s.length() != 64) return false;
+        for (int i = 0; i < 64; i++) {
+            char c = s.charAt(i);
+            boolean hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+            if (!hex) return false;
+        }
+        return true;
+    }
+
+    static String sha256Hex(byte[] data) throws Exception {
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        byte[] digest = md.digest(data);
+        StringBuilder sb = new StringBuilder(digest.length * 2);
+        for (byte b : digest) {
+            sb.append(String.format(Locale.US, "%02x", b & 0xff));
+        }
+        return sb.toString();
+    }
+
+    static final class OtaManifest {
+        final int[] version;
+        final String url;
+        final String sha256;
+        final int minAppVersionCode;
+
+        OtaManifest(int[] version, String url, String sha256, int minAppVersionCode) {
+            this.version = version;
+            this.url = url;
+            this.sha256 = sha256;
+            this.minAppVersionCode = minAppVersionCode;
+        }
+    }
+
+    static OtaManifest parseOtaManifest(String json) {
+        if (json == null || json.trim().isEmpty()) return null;
+        try {
+            JSONObject obj = new JSONObject(json);
+            if (!obj.has("version") || obj.isNull("version")) return null;
+            Object rawVer = obj.get("version");
+            if (!(rawVer instanceof String)) return null;
+            int[] ver = parseVersionStringStrict((String) rawVer);
+            if (ver == null) return null;
+
+            if (!obj.has("url") || obj.isNull("url")) return null;
+            Object rawUrl = obj.get("url");
+            if (!(rawUrl instanceof String)) return null;
+            String urlStr = ((String) rawUrl).trim();
+            URL parsedUrl = new URL(urlStr);
+            if (!"https".equalsIgnoreCase(parsedUrl.getProtocol())
+                    || parsedUrl.getHost() == null
+                    || parsedUrl.getHost().isEmpty()) {
+                return null;
+            }
+
+            if (!obj.has("sha256") || obj.isNull("sha256")) return null;
+            Object rawSha = obj.get("sha256");
+            if (!(rawSha instanceof String)) return null;
+            String sha = ((String) rawSha).trim().toLowerCase(Locale.US);
+            if (!isValidSha256Hex(sha)) return null;
+
+            int minAppVersionCode = 0;
+            if (obj.has("minAppVersionCode") && !obj.isNull("minAppVersionCode")) {
+                Object rawMin = obj.get("minAppVersionCode");
+                if (!(rawMin instanceof Number)) return null;
+                minAppVersionCode = ((Number) rawMin).intValue();
+                if (minAppVersionCode < 0) return null;
+            }
+
+            return new OtaManifest(ver, urlStr, sha, minAppVersionCode);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    static boolean verifyOtaScript(byte[] scriptBytes, OtaManifest manifest, int[] currentVer) {
+        if (scriptBytes == null || scriptBytes.length == 0 || manifest == null || currentVer == null) {
+            return false;
+        }
+        try {
+            String actualSha = sha256Hex(scriptBytes);
+            if (!MessageDigest.isEqual(
+                    actualSha.getBytes(StandardCharsets.US_ASCII),
+                    manifest.sha256.getBytes(StandardCharsets.US_ASCII))) {
+                return false;
+            }
+            String content = new String(scriptBytes, StandardCharsets.UTF_8);
+            if (!content.contains("__SMARTBASE_QUICKFILL_LOADED__")) {
+                return false;
+            }
+            int[] remoteVer = parseScriptVersion(content);
+            if (compareVersions(remoteVer, new int[]{0, 0, 0}) <= 0) {
+                return false;
+            }
+            return compareVersions(remoteVer, currentVer) >= 0;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private long getAppVersionCode() {
+        try {
+            PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                return pi.getLongVersionCode();
+            }
+            return pi.versionCode;
+        } catch (Exception ignored) {
+            return -1;
+        }
     }
 
     private String loadAssetScript() {
@@ -571,46 +710,94 @@ public class MainActivity extends Activity {
         return sb.toString();
     }
 
+    private byte[] httpGetBytes(String rawUrl, int maxBytes) {
+        HttpURLConnection conn = null;
+        try {
+            String sep = rawUrl.contains("?") ? "&" : "?";
+            URL url = new URL(rawUrl + sep + "t=" + System.currentTimeMillis());
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setUseCaches(false);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("Cache-Control", "no-cache, no-store, must-revalidate");
+            conn.setRequestProperty("Pragma", "no-cache");
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(10000);
+            conn.setRequestMethod("GET");
+            if (conn.getResponseCode() != 200) {
+                return null;
+            }
+            try (InputStream is = conn.getInputStream();
+                 ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+                byte[] buf = new byte[8192];
+                int total = 0;
+                int n;
+                while ((n = is.read(buf)) != -1) {
+                    total += n;
+                    if (total > maxBytes) {
+                        return null;
+                    }
+                    baos.write(buf, 0, n);
+                }
+                return baos.toByteArray();
+            }
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
     private void startOtaScriptSync() {
         Thread t = new Thread(() -> {
-            HttpURLConnection conn = null;
             try {
-                URL url = new URL(OTA_SCRIPT_URL + "?t=" + System.currentTimeMillis());
-                conn = (HttpURLConnection) url.openConnection();
-                conn.setUseCaches(false);
-                conn.setRequestProperty("Cache-Control", "no-cache, no-store, must-revalidate");
-                conn.setRequestProperty("Pragma", "no-cache");
-                conn.setConnectTimeout(5000);
-                conn.setReadTimeout(5000);
-                conn.setRequestMethod("GET");
-                if (conn.getResponseCode() == 200) {
-                    String content = readAllUtf8(conn.getInputStream());
-                    int[] remoteVer = parseScriptVersion(content);
-                    int[] currentVer = parseScriptVersion(loadBestScript());
-                    if (content.contains("__SMARTBASE_QUICKFILL_LOADED__") && compareVersions(remoteVer, currentVer) >= 0) {
-                        File tmp = new File(getFilesDir(), OTA_FILE_NAME + ".tmp");
-                        try (FileOutputStream fos = new FileOutputStream(tmp)) {
-                            fos.write(content.getBytes(StandardCharsets.UTF_8));
-                        }
-                        File dest = new File(getFilesDir(), OTA_FILE_NAME);
-                        // Atomic swap when supported on same dir
-                        if (!tmp.renameTo(dest)) {
-                            try (FileOutputStream fos = new FileOutputStream(dest)) {
-                                fos.write(content.getBytes(StandardCharsets.UTF_8));
-                            }
-                            tmp.delete();
-                        }
-                        // Immediately hot-upgrade the running page on the UI thread!
-                        runOnUiThread(() -> {
-                            if (webView != null) {
-                                injectIfSmartBase(webView.getUrl());
-                            }
-                        });
+                // (a) Download release-channel manifest (ota/latest.json)
+                byte[] manifestBytes = httpGetBytes(OTA_MANIFEST_URL, OTA_MANIFEST_MAX_BYTES);
+                if (manifestBytes == null) return;
+
+                OtaManifest manifest = parseOtaManifest(new String(manifestBytes, StandardCharsets.UTF_8));
+                if (manifest == null) return;
+
+                if (manifest.minAppVersionCode > 0) {
+                    long appVer = getAppVersionCode();
+                    if (appVer > 0 && appVer < manifest.minAppVersionCode) {
+                        return;
                     }
                 }
+
+                // (b) Compare manifest version against currently loaded script version
+                int[] currentVer = parseScriptVersion(loadBestScript());
+                if (compareVersions(manifest.version, currentVer) <= 0) {
+                    return;
+                }
+
+                // (c) Download script from the manifest url field
+                byte[] scriptBytes = httpGetBytes(manifest.url, OTA_SCRIPT_MAX_BYTES);
+                if (scriptBytes == null) return;
+
+                // (d) Verify SHA-256 and script integrity; refuse to save/execute on mismatch
+                if (!verifyOtaScript(scriptBytes, manifest, currentVer)) {
+                    return;
+                }
+
+                File tmp = new File(getFilesDir(), OTA_FILE_NAME + ".tmp");
+                try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                    fos.write(scriptBytes);
+                }
+                File dest = new File(getFilesDir(), OTA_FILE_NAME);
+                // Atomic swap when supported on same dir
+                if (!tmp.renameTo(dest)) {
+                    try (FileOutputStream fos = new FileOutputStream(dest)) {
+                        fos.write(scriptBytes);
+                    }
+                    tmp.delete();
+                }
+                // Immediately hot-upgrade the running page on the UI thread!
+                runOnUiThread(() -> {
+                    if (webView != null) {
+                        injectIfSmartBase(webView.getUrl());
+                    }
+                });
             } catch (Exception ignored) {
-            } finally {
-                if (conn != null) conn.disconnect();
             }
         });
         t.setDaemon(true);

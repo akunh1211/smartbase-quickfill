@@ -1,4 +1,12 @@
-$ErrorActionPreference = "Stop"
+﻿$ErrorActionPreference = "Stop"
+
+# הערה חשובה: לאחר החלפת מפתח החתימה (keystore חדש), התקנות קיימות לא יכולות להתעדכן מעל החתימה הישנה.
+# כל המשתמשים חייבים להסיר את האפליקציה הישנה ולהתקין מחדש פעם אחת עם ה-APK הזה.
+
+if ([string]::IsNullOrWhiteSpace($env:SB_KEYSTORE_PASS)) {
+  [Console]::Error.WriteLine("ERROR: Missing environment variable SB_KEYSTORE_PASS. Set `$env:SB_KEYSTORE_PASS to your keystore password before running build-apk.ps1.")
+  exit 1
+}
 
 $Root = $PSScriptRoot
 $JdkHome = "$env:LOCALAPPDATA\Java\jdk-17.0.19+10"
@@ -13,7 +21,8 @@ $AppDir = "$Root\android-app\app"
 $AssetsDir = "$AppDir\assets"
 $BuildDir = "$Root\android-app\build"
 $KeystoreDir = "$Root\android-app\keystore"
-$Keystore = "$KeystoreDir\smartbase-release.jks"
+$Keystore = if ($env:SB_KEYSTORE_PATH) { $env:SB_KEYSTORE_PATH } else { "$KeystoreDir\smartbase-release-v2.jks" }
+$KeystoreParent = Split-Path -Parent $Keystore
 $DistDir = "$Root\dist"
 $OutApk = "$DistDir\SmartBase-QuickFill.apk"
 
@@ -23,7 +32,7 @@ function Assert-Ok($StepName) {
   }
 }
 
-New-Item -ItemType Directory -Force -Path $AssetsDir, "$BuildDir\gen", "$BuildDir\classes", "$BuildDir\dex", $KeystoreDir, $DistDir | Out-Null
+New-Item -ItemType Directory -Force -Path $AssetsDir, "$BuildDir\gen", "$BuildDir\classes", "$BuildDir\dex", $KeystoreParent, $DistDir | Out-Null
 Remove-Item -Recurse -Force "$BuildDir\*" -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path "$BuildDir\gen", "$BuildDir\classes", "$BuildDir\dex" | Out-Null
 
@@ -35,10 +44,10 @@ $ScriptContent = [System.IO.File]::ReadAllText("$Root\smartbase-quickfill.user.j
 $SimContent = [System.IO.File]::ReadAllText("$Root\smartbase.html", [System.Text.Encoding]::UTF8)
 [System.IO.File]::WriteAllText("$AssetsDir\simulator.html", $SimContent, (New-Object System.Text.UTF8Encoding($false)))
 
-# Generate persistent release keystore if missing
+# Generate persistent release keystore if missing (password read from SB_KEYSTORE_PASS env var)
 if (!(Test-Path $Keystore)) {
-  Write-Host "Generating release keystore..."
-  & "$JdkBin\keytool.exe" -genkeypair -v -keystore $Keystore -storepass "SmartBase2026!" -keypass "SmartBase2026!" -alias "smartbase" -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=SmartBase QuickFill, O=SmartBase, C=IL"
+  Write-Host "Generating new release keystore at $Keystore..."
+  & "$JdkBin\keytool.exe" -genkeypair -v -keystore $Keystore -storepass:env SB_KEYSTORE_PASS -keypass:env SB_KEYSTORE_PASS -alias "smartbase" -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=SmartBase QuickFill, O=SmartBase, C=IL"
   Assert-Ok "keytool"
 }
 
@@ -76,11 +85,14 @@ Assert-Ok "jar uf"
 Assert-Ok "zipalign"
 
 Write-Host "6/6 Signing and verifying APK..."
-cmd /c "`"$BuildTools\apksigner.bat`" sign --ks `"$Keystore`" --ks-key-alias smartbase --ks-pass pass:SmartBase2026! --key-pass pass:SmartBase2026! --out `"$OutApk`" `"$BuildDir\aligned.apk`""
+cmd /c "`"$BuildTools\apksigner.bat`" sign --ks `"$Keystore`" --ks-key-alias smartbase --ks-pass env:SB_KEYSTORE_PASS --key-pass env:SB_KEYSTORE_PASS --out `"$OutApk`" `"$BuildDir\aligned.apk`""
 Assert-Ok "apksigner sign"
 
-cmd /c "`"$BuildTools\apksigner.bat`" verify --verbose `"$OutApk`""
+cmd /c "`"$BuildTools\apksigner.bat`" verify --verbose --print-certs `"$OutApk`""
 Assert-Ok "apksigner verify"
 
 $SizeKb = [math]::Round((Get-Item $OutApk).Length / 1KB, 1)
 Write-Host "SUCCESS: Built $OutApk ($SizeKb KB)"
+Write-Host "Certificate fingerprint (SHA-256):"
+& "$JdkBin\keytool.exe" -list -keystore $Keystore -alias smartbase -storepass:env SB_KEYSTORE_PASS
+Assert-Ok "keytool -list"
