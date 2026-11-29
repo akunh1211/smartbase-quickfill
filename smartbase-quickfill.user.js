@@ -991,42 +991,505 @@
     return q;
   }
 
-  function upsertSavedPersonFullName(idVal, fullName, defaultRole) {
-    const cleanId = String(idVal || '').replace(/\D/g, '');
-    const cleanName = String(fullName || '').replace(/\s+/g, ' ').trim();
-    if (cleanId.length !== 9 || cleanName.length < 2 || !/[\u0590-\u05FF]/.test(cleanName)) return false;
-    if (cleanId === appData.myId) return false;
-
-    const existing = appData.people.find(p => p.id === cleanId);
-    if (existing) {
-      const isPlaceholder =
-        Boolean(existing.needsName) ||
-        existing.name === 'ממתין לשם' ||
-        /^(משלח|נהג|מפקד משימה)\s*\(\d{4}\)$/.test(String(existing.name || '').trim());
-      if (isPlaceholder && existing.name !== cleanName) {
-        existing.name = cleanName;
-        existing.needsName = false;
-        return cleanName;
-      }
-      return false;
+  const OFFICIAL_ROLE_DEFS = {
+    1: {
+      factorTypeId: 1,
+      key: 'driver',
+      role: 'נהג',
+      customSelectorKey: 'driverId',
+      exactHeadings: ['בחירת נהג'],
+      fallbackHeadings: ['נהג'],
+      legacySelectors: ['input[name="id"][id="1"]', 'input[id="1"]:not([name="phone"])', '[id="id 1"]', '#input-driver-id']
+    },
+    2: {
+      factorTypeId: 2,
+      key: 'disp',
+      role: 'מפקד משלח',
+      customSelectorKey: 'dispId',
+      exactHeadings: ['בחירת מפקד משלח', 'בחירת משלח'],
+      fallbackHeadings: ['מפקד משלח', 'משלח'],
+      legacySelectors: ['input[name="id"][id="2"]', 'input[id="2"]:not([name="phone"])', '[id="id 2"]', '#input-disp-id']
+    },
+    3: {
+      factorTypeId: 3,
+      key: 'cmd',
+      role: 'מפקד משימה',
+      customSelectorKey: 'cmdId',
+      exactHeadings: ['בחירת מפקד משימה', 'בחירת מפקד'],
+      fallbackHeadings: ['מפקד משימה'],
+      legacySelectors: ['input[name="id"][id="3"]', 'input[id="3"]:not([name="phone"])', '[id="id 3"]', '#input-cmd-id']
     }
-    appData.people.push({ name: cleanName, id: cleanId, role: defaultRole || 'צוות', needsName: false });
-    return cleanName;
+  };
+
+  function maskIdNumber(rawId) {
+    const digits = String(rawId || '').replace(/\D/g, '');
+    if (!digits) return '***';
+    if (digits.length <= 3) return '*'.repeat(digits.length);
+    return '*'.repeat(digits.length - 3) + digits.slice(-3);
   }
 
-  function learnNamesFromSmartBaseState() {
-    let learned = [];
+  function normalizeTeamRole(rawRole) {
+    if (rawRole === 1 || rawRole === '1') return 'נהג';
+    if (rawRole === 2 || rawRole === '2') return 'מפקד משלח';
+    if (rawRole === 3 || rawRole === '3') return 'מפקד משימה';
+    const s = String(rawRole || '').replace(/\s+/g, ' ').trim();
+    if (!s) return null;
+    if (s === 'נהג' || s === 'driver') return 'נהג';
+    if (s === 'מפקד משימה' || s === 'מפקד' || s === 'cmd' || s === 'missionCommander') return 'מפקד משימה';
+    if (s === 'מפקד משלח' || s === 'משלח' || s === 'disp' || s === 'dispatcher') return 'מפקד משלח';
+    return null;
+  }
+
+  function sanitizeResolvedPersonName(rawName) {
+    let s = String(rawName || '').replace(/\s+/g, ' ').trim();
+    if (!s) return '';
+    s = s.replace(/^[✓✔•\-:\s]+/, '');
+    s = s.replace(/^זוהה ב-?SmartBase\s*:\s*/i, '');
+    s = s.replace(/^שם(?:\s+מלא)?\s*:\s*/, '');
+    s = s.replace(/\s*\(\s*\d{4,9}\s*\)\s*$/, '');
+    s = s.replace(/\s*\(\s*(נהג|משלח|מפקד משלח|מפקד משימה|צוות)\s*\)\s*$/, '');
+    s = s.replace(/\s*[-–—]\s*\d{4,9}\s*$/, '');
+    return s.replace(/\s+/g, ' ').trim();
+  }
+
+  function isPlaceholderPersonName(nameOrObj) {
+    if (!nameOrObj) return true;
+    const isObj = typeof nameOrObj === 'object';
+    if (isObj && Boolean(nameOrObj.needsName)) return true;
+    const raw = String(isObj ? nameOrObj.name : nameOrObj || '').replace(/\s+/g, ' ').trim();
+    if (!raw || raw.length < 2) return true;
+    if (raw === 'ממתין לשם') return true;
+    if (/^(משלח|נהג|מפקד משימה|מפקד משלח|מפקד לילה|חבר צוות|צוות)(\s*\(\d{4}\))?$/.test(raw)) return true;
+    if (/^ת["״']?ז/.test(raw)) return true;
+    return false;
+  }
+
+  function isValidResolvedPersonName(rawName) {
+    const clean = sanitizeResolvedPersonName(rawName);
+    if (!clean || clean.length < 2 || clean.length > 60) return false;
+    if (!/[\u0590-\u05FF]/.test(clean)) return false;
+    if (isPlaceholderPersonName(clean)) return false;
+    if (/\d{4,}/.test(clean)) return false;
+    if (/בחירת |אני |תעודת זהות|מס['״"]?\s*נייד|נייד|טלפון|הזן |לא זוה|לא נמצא|לא תקין|לא תקינה|לא קיים|שגיאה|טוען|ממתין|הושלם אוטומטית|ק"מ|ענ"א|שדה חובה/.test(clean)) {
+      return false;
+    }
+    return true;
+  }
+
+  function extractOfficialNameFromObj(off) {
+    if (!off || typeof off !== 'object') return '';
+    const combined = `${off.firstName || off.factorFirstName || ''} ${off.lastName || off.factorLastName || ''}`
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (combined) return combined;
+    return String(off.fullName || off.displayName || off.name || '').replace(/\s+/g, ' ').trim();
+  }
+
+  function extractOfficialIdFromObj(off) {
+    if (!off || typeof off !== 'object') return '';
+    return String(off.id || off.tz || off.idNumber || off.nationalId || '').replace(/\D/g, '');
+  }
+
+  function upsertSavedPersonFullName(idVal, fullName, rawRole) {
+    const cleanId = String(idVal || '').replace(/\D/g, '');
+    const cleanName = sanitizeResolvedPersonName(fullName);
+    const canonicalRole = normalizeTeamRole(rawRole);
+    if (cleanId.length !== 9) return { changed: false, learnedName: false };
+    if (!canonicalRole) return { changed: false, learnedName: false };
+    if (!isValidResolvedPersonName(cleanName)) return { changed: false, learnedName: false };
+    if (cleanId === appData.myId) return { changed: false, learnedName: false };
+
+    const existingIdx = appData.people.findIndex(p => p && String(p.id || '').replace(/\D/g, '') === cleanId);
+    if (existingIdx !== -1) {
+      const existing = appData.people[existingIdx];
+      const existingHasRealName = !isPlaceholderPersonName(existing);
+      const nextName = existingHasRealName ? String(existing.name || '').trim() : cleanName;
+      const existingRoleNorm = normalizeTeamRole(existing.role);
+      const nextRole = existingRoleNorm || canonicalRole;
+      const hadExtraFields = Object.keys(existing).some(k => k !== 'id' && k !== 'name' && k !== 'role');
+      const changed =
+        existing.id !== cleanId ||
+        existing.name !== nextName ||
+        existing.role !== nextRole ||
+        hadExtraFields;
+
+      if (!changed) return { changed: false, learnedName: false };
+
+      // Auto-learn keeps strictly { id, name, role } — no phone, no extra fields
+      appData.people[existingIdx] = { id: cleanId, name: nextName, role: nextRole };
+      return { changed: true, learnedName: existingHasRealName ? false : cleanName };
+    }
+
+    // Auto-learn saves ONLY ID number and full name, filed under team role (driver / mission commander / dispatcher)
+    appData.people.push({ id: cleanId, name: cleanName, role: canonicalRole });
+    return { changed: true, learnedName: cleanName };
+  }
+
+  function matchesRoleCardHeading(text, factorTypeId) {
+    const t = String(text || '').replace(/\s+/g, ' ').trim();
+    if (!t || t.length > 48) return false;
+    const def = OFFICIAL_ROLE_DEFS[factorTypeId];
+    if (!def) return false;
+    if (def.exactHeadings.includes(t) || def.fallbackHeadings.includes(t)) return true;
+    if (factorTypeId === 1) return t.includes('נהג') && !t.includes('מפקד') && !t.includes('משלח') && !t.includes('אני');
+    if (factorTypeId === 2) return t.includes('משלח') && !t.includes('אני');
+    if (factorTypeId === 3) return t.includes('מפקד משימה') && !t.includes('משלח') && !t.includes('אני');
+    return false;
+  }
+
+  function countDistinctRoleHeadingsIn(container) {
+    if (!container || typeof container.querySelectorAll !== 'function') return 0;
+    const found = new Set();
+    const nodes = container.querySelectorAll('h1, h2, h3, h4, h5, h6, p, span, div, label, mat-card-title');
+    for (let i = 0; i < nodes.length; i++) {
+      const el = nodes[i];
+      if (el.children.length > 0) continue;
+      if (el.closest('button, [role="button"], input, select, textarea, #sb-qf-host')) continue;
+      const t = (el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!t || t.length > 48) continue;
+      for (const fid of [1, 2, 3]) {
+        if (matchesRoleCardHeading(t, fid)) found.add(fid);
+      }
+      if (found.size >= 2) return found.size;
+    }
+    return found.size;
+  }
+
+  function isPhoneInput(el) {
+    if (!el || el.nodeType !== 1) return false;
+    const name = String(el.getAttribute('name') || '').toLowerCase();
+    const id = String(el.getAttribute('id') || '').toLowerCase();
+    const type = String(el.getAttribute('type') || '').toLowerCase();
+    const inputMode = String(el.getAttribute('inputmode') || '').toLowerCase();
+    const autoComplete = String(el.getAttribute('autocomplete') || '').toLowerCase();
+    const lbl = getAccessibleLabel(el);
+    const hasIdHint = /תעודת זהות|ת["״']?ז|ת\.ז|מספר זהות|\bid\b/i.test(lbl) || name === 'id';
+    if (/phone|mobile|cell|telephone/i.test(name) || /phone|mobile|cell/i.test(id)) return true;
+    if ((inputMode === 'tel' || autoComplete === 'tel') && !hasIdHint) return true;
+    if (type === 'tel' && !hasIdHint) return true;
+    if (!hasIdHint && /נייד|טלפון|phone|mobile/i.test(lbl)) return true;
+    return false;
+  }
+
+  function findIdInputInContainer(cardEl) {
+    if (!cardEl || typeof cardEl.querySelectorAll !== 'function') return null;
+    const candidates = Array.from(
+      cardEl.querySelectorAll('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]):not(.MuiSelect-nativeInput)')
+    ).filter(el => !el.closest('#sb-qf-host') && isVisible(el) && !el.disabled && !el.readOnly && !isPhoneInput(el));
+
+    if (candidates.length === 0) return null;
+
+    const scoreCandidate = (el) => {
+      let score = 0;
+      const name = String(el.getAttribute('name') || '').toLowerCase();
+      const id = String(el.getAttribute('id') || '').toLowerCase();
+      const inputMode = String(el.getAttribute('inputmode') || '').toLowerCase();
+      const maxLen = String(el.getAttribute('maxlength') || '');
+      const lbl = getAccessibleLabel(el);
+      if (name === 'id' || id.includes('id')) score += 6;
+      if (/תעודת זהות|ת["״']?ז|ת\.ז|מספר זהות/i.test(lbl)) score += 8;
+      if (inputMode === 'numeric' || maxLen === '9') score += 4;
+      if ((el.type || '').toLowerCase() === 'text' || (el.type || '').toLowerCase() === 'number') score += 2;
+      return score;
+    };
+
+    candidates.sort((a, b) => scoreCandidate(b) - scoreCandidate(a));
+    return candidates[0] || null;
+  }
+
+  function findOfficialRoleCard(factorTypeId) {
+    const def = OFFICIAL_ROLE_DEFS[factorTypeId];
+    if (!def) return null;
+
+    const allLeafNodes = Array.from(
+      document.querySelectorAll('h1, h2, h3, h4, h5, h6, p, span, div, label, mat-card-title')
+    ).filter(el => !el.closest('#sb-qf-host') && el.children.length === 0 && isVisible(el));
+
+    const nonButtonHeadings = allLeafNodes.filter(el => !el.closest('button, [role="button"], a, input, label[for]'));
+    const exactPrimary = nonButtonHeadings.filter(el => def.exactHeadings.includes(el.textContent.replace(/\s+/g, ' ').trim()));
+    const exactFallback = nonButtonHeadings.filter(el => def.fallbackHeadings.includes(el.textContent.replace(/\s+/g, ' ').trim()));
+    const fuzzyHeading = nonButtonHeadings.filter(el => matchesRoleCardHeading(el.textContent, factorTypeId));
+    const buttonFallback = Array.from(document.querySelectorAll('button, [role="button"]'))
+      .filter(el => !el.closest('#sb-qf-host') && isVisible(el) && def.exactHeadings.includes(el.textContent.replace(/\s+/g, ' ').trim()));
+
+    const anchors = [...exactPrimary, ...exactFallback, ...fuzzyHeading, ...buttonFallback];
+    const seenAnchors = new Set();
+
+    let bestCardWithoutInput = null;
+    for (const anchor of anchors) {
+      if (seenAnchors.has(anchor)) continue;
+      seenAnchors.add(anchor);
+
+      let cur = anchor.parentElement;
+      for (let depth = 0; cur && cur !== document.body && cur !== document.documentElement && depth < 8; depth++) {
+        if (countDistinctRoleHeadingsIn(cur) >= 2) break;
+        const rect = cur.getBoundingClientRect();
+        if (rect.height >= window.innerHeight * 0.92) break;
+        if (findIdInputInContainer(cur)) return cur;
+        if (
+          !bestCardWithoutInput &&
+          rect.height >= 55 &&
+          (cur.querySelector('button, [role="button"], input') || cur.textContent.trim().length > anchor.textContent.trim().length + 2)
+        ) {
+          bestCardWithoutInput = cur;
+        }
+        cur = cur.parentElement;
+      }
+    }
+    return bestCardWithoutInput;
+  }
+
+  function findOfficialIdInput(factorTypeId) {
+    const def = OFFICIAL_ROLE_DEFS[factorTypeId];
+    if (!def) return null;
+
+    // 1. Primary: locate by role card heading (בחירת נהג / בחירת מפקד משימה / בחירת מפקד משלח)
+    const card = findOfficialRoleCard(factorTypeId);
+    if (card) {
+      const cardInput = findIdInputInContainer(card);
+      if (cardInput) return cardInput;
+    }
+
+    // 2. Calibrated custom selector fallback
+    const customSel = appData.customSelectors && appData.customSelectors[def.customSelectorKey];
+    if (customSel) {
+      try {
+        const el = document.querySelector(customSel);
+        if (el && !el.closest('#sb-qf-host') && isVisible(el) && !el.disabled && !el.readOnly && !isPhoneInput(el)) {
+          return el;
+        }
+      } catch (_) {}
+    }
+
+    // 3. Legacy SmartBase / demo selector fallback
+    for (const sel of def.legacySelectors) {
+      try {
+        const el = Array.from(document.querySelectorAll(sel))
+          .find(n => !n.closest('#sb-qf-host') && isVisible(n) && !n.disabled && !n.readOnly && !isPhoneInput(n));
+        if (el) return el;
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  function inspectStep2OfficialFields() {
+    const report = [];
+    for (const fid of [1, 2, 3]) {
+      const def = OFFICIAL_ROLE_DEFS[fid];
+      const card = findOfficialRoleCard(fid);
+      const input = findOfficialIdInput(fid);
+      const headingEl = card
+        ? Array.from(card.querySelectorAll('h1, h2, h3, h4, h5, h6, p, span, div'))
+            .find(el => el.children.length === 0 && !el.closest('button, [role="button"]') && matchesRoleCardHeading(el.textContent, fid))
+        : null;
+      report.push({
+        factorTypeId: fid,
+        role: def.role,
+        cardFound: Boolean(card),
+        cardHeading: headingEl ? headingEl.textContent.replace(/\s+/g, ' ').trim() : '',
+        inputFound: Boolean(input),
+        attrs: input
+          ? {
+              tag: input.tagName.toLowerCase(),
+              type: input.getAttribute('type') || '',
+              name: input.getAttribute('name') || '',
+              id: input.getAttribute('id') || '',
+              ariaLabel: input.getAttribute('aria-label') || '',
+              placeholder: input.getAttribute('placeholder') || '',
+              inputMode: input.getAttribute('inputmode') || '',
+              maskedValue: input.value ? maskIdNumber(input.value) : ''
+            }
+          : null
+      });
+    }
+    return report;
+  }
+  window.__SB_QF_INSPECT_STEP2__ = inspectStep2OfficialFields;
+
+  function extractResolvedNameFromRoleCard(cardEl, idInput) {
+    if (!cardEl || typeof cardEl.querySelectorAll !== 'function') return '';
+
+    // 1. Check readonly / name inputs inside the card (excluding the ID input and phone inputs)
+    const otherInputs = Array.from(cardEl.querySelectorAll('input'))
+      .filter(el => el !== idInput && !el.closest('#sb-qf-host') && isVisible(el) && !isPhoneInput(el));
+    let firstNameVal = '';
+    let lastNameVal = '';
+    for (const inp of otherInputs) {
+      const val = String(inp.value || '').replace(/\s+/g, ' ').trim();
+      if (!val) continue;
+      const nAttr = `${inp.getAttribute('name') || ''} ${inp.getAttribute('id') || ''}`.toLowerCase();
+      if (/firstname|first_name/.test(nAttr)) { firstNameVal = val; continue; }
+      if (/lastname|last_name/.test(nAttr)) { lastNameVal = val; continue; }
+      if (isValidResolvedPersonName(val)) return sanitizeResolvedPersonName(val);
+    }
+    if (firstNameVal || lastNameVal) {
+      const combined = `${firstNameVal} ${lastNameVal}`.replace(/\s+/g, ' ').trim();
+      if (isValidResolvedPersonName(combined)) return sanitizeResolvedPersonName(combined);
+    }
+
+    // 2. Check visible text elements inside the card (resolved-name badges, helper text, chips, paragraphs)
+    const textEls = Array.from(cardEl.querySelectorAll('p, span, div, strong, b, h4, h5, h6'))
+      .filter(el => {
+        if (!isVisible(el) || el.closest('#sb-qf-host')) return false;
+        if (el.closest('button, [role="button"], label, a')) return false;
+        if (el.querySelector('input, button, select, textarea')) return false;
+        return el.children.length <= 2;
+      });
+
+    const scored = [];
+    for (const el of textEls) {
+      const raw = (el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!raw || raw.length > 90) continue;
+      if (matchesRoleCardHeading(raw, 1) || matchesRoleCardHeading(raw, 2) || matchesRoleCardHeading(raw, 3)) continue;
+      const sanitized = sanitizeResolvedPersonName(raw);
+      if (!isValidResolvedPersonName(sanitized)) continue;
+
+      let score = 0;
+      const idCls = `${el.id || ''} ${typeof el.className === 'string' ? el.className : ''}`.toLowerCase();
+      if (/resolved|name|helper|chip|official|factor|user|person/.test(idCls)) score += 10;
+      if (raw.includes('זוהה') || raw.includes('✓')) score += 6;
+      if (sanitized.split(' ').length >= 2) score += 5;
+      if (el.children.length === 0) score += 3;
+      if (idInput && typeof idInput.compareDocumentPosition === 'function' && (idInput.compareDocumentPosition(el) & 4)) {
+        score += 4;
+      }
+      scored.push({ name: sanitized, score });
+    }
+
+    scored.sort((a, b) => b.score - a.score);
+    return scored.length > 0 ? scored[0].name : '';
+  }
+
+  function extractStep2ResolvedOfficialsFromDom() {
+    const out = [];
+    for (const fid of [1, 2, 3]) {
+      const def = OFFICIAL_ROLE_DEFS[fid];
+      const card = findOfficialRoleCard(fid);
+      if (!card) continue;
+      const idInput = findIdInputInContainer(card);
+      let idVal = idInput ? String(idInput.value || '').replace(/\D/g, '') : '';
+      if (idVal.length !== 9 && appData.pendingNameLookup && appData.pendingNameLookup[def.key]) {
+        const pending = String(appData.pendingNameLookup[def.key] || '').replace(/\D/g, '');
+        if (pending.length === 9) idVal = pending;
+      }
+      if (idVal.length !== 9) {
+        const m = (card.textContent || '').match(/\b(\d{9})\b/);
+        if (m) idVal = m[1];
+      }
+      if (idVal.length !== 9) continue;
+
+      const resolvedName = extractResolvedNameFromRoleCard(card, idInput);
+      if (isValidResolvedPersonName(resolvedName)) {
+        out.push({ factorTypeId: fid, key: def.key, role: def.role, id: idVal, name: resolvedName });
+      }
+    }
+    return out;
+  }
+
+  function extractOpenTicketCrewNamesByRole() {
+    const result = {};
+    const bodyText = document.body ? (document.body.innerText || document.body.textContent || '') : '';
+    if (!bodyText.includes('צוות משימה')) return result;
+
+    const allNodes = Array.from(document.querySelectorAll('*'))
+      .filter(el => !el.closest('#sb-qf-host') && el.children.length === 0 && isDisplayedInDom(el));
+
+    for (const roleNode of allNodes) {
+      const txt = (roleNode.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!txt || txt.length > 45) continue;
+      const matchedRoles = txt
+        .split(/[,/•]+/)
+        .map(part => normalizeTeamRole(part.trim()))
+        .filter(Boolean);
+      if (matchedRoles.length === 0) continue;
+
+      let nameText = '';
+      if (roleNode.previousElementSibling && isDisplayedInDom(roleNode.previousElementSibling)) {
+        nameText = (roleNode.previousElementSibling.textContent || '').replace(/\s+/g, ' ').trim();
+      }
+      if (!isValidResolvedPersonName(nameText) && roleNode.parentElement) {
+        const sibTexts = Array.from(roleNode.parentElement.children)
+          .filter(c => c !== roleNode && isDisplayedInDom(c))
+          .map(c => (c.textContent || '').replace(/\s+/g, ' ').trim())
+          .filter(t => isValidResolvedPersonName(t));
+        if (sibTexts.length > 0) nameText = sibTexts[0];
+      }
+      if (!isValidResolvedPersonName(nameText)) continue;
+
+      const cleanName = sanitizeResolvedPersonName(nameText);
+      for (const roleLabel of matchedRoles) {
+        if (!result[roleLabel]) result[roleLabel] = cleanName;
+      }
+    }
+    return result;
+  }
+
+  function resolveOfficialNameNow(factorTypeId, rawId) {
+    const cleanId = String(rawId || '').replace(/\D/g, '');
+    if (cleanId.length !== 9) return '';
+
+    // 1. Check live SmartBase React MissionContext officials
     try {
       const missionCtx = findMissionContext();
       if (missionCtx && missionCtx.officials && typeof missionCtx.officials === 'object') {
-        const roleLabels = { 1: 'נהג', 2: 'מפקד משלח', 3: 'מפקד משימה', 4: 'מפקד לילה' };
-        for (const [factorId, off] of Object.entries(missionCtx.officials)) {
-          if (!off || !off.id) continue;
-          const full = `${off.firstName || ''} ${off.lastName || ''}`.replace(/\s+/g, ' ').trim();
-          const savedName = upsertSavedPersonFullName(off.id, full, roleLabels[factorId] || 'צוות');
-          if (savedName) learned.push(savedName);
+        const direct = missionCtx.officials[factorTypeId] || missionCtx.officials[String(factorTypeId)];
+        if (direct && extractOfficialIdFromObj(direct) === cleanId) {
+          const directName = extractOfficialNameFromObj(direct);
+          if (isValidResolvedPersonName(directName)) return sanitizeResolvedPersonName(directName);
+        }
+        for (const off of Object.values(missionCtx.officials)) {
+          if (off && extractOfficialIdFromObj(off) === cleanId) {
+            const name = extractOfficialNameFromObj(off);
+            if (isValidResolvedPersonName(name)) return sanitizeResolvedPersonName(name);
+          }
         }
       }
+    } catch (_) {}
+
+    // 2. Fallback: check Step 2 role card DOM
+    try {
+      const card = findOfficialRoleCard(factorTypeId);
+      if (card) {
+        const idInput = findIdInputInContainer(card);
+        const inputDigits = idInput ? String(idInput.value || '').replace(/\D/g, '') : '';
+        if (!inputDigits || inputDigits === cleanId) {
+          const domName = extractResolvedNameFromRoleCard(card, idInput);
+          if (isValidResolvedPersonName(domName)) return domName;
+        }
+      }
+    } catch (_) {}
+
+    return '';
+  }
+
+  function learnNamesFromSmartBaseState() {
+    const learned = [];
+    let dirty = false;
+
+    const record = (idVal, fullName, rawRole) => {
+      const res = upsertSavedPersonFullName(idVal, fullName, rawRole);
+      if (res.changed) dirty = true;
+      if (res.learnedName) learned.push(res.learnedName);
+    };
+
+    try {
+      // 1. Primary: SmartBase MissionContext officials (driver / mission commander / dispatcher only)
+      const missionCtx = findMissionContext();
+      if (missionCtx && missionCtx.officials && typeof missionCtx.officials === 'object') {
+        for (const [factorId, off] of Object.entries(missionCtx.officials)) {
+          if (!off || typeof off !== 'object') continue;
+          const offId = extractOfficialIdFromObj(off);
+          const offName = extractOfficialNameFromObj(off);
+          const role =
+            normalizeTeamRole(off.factorTypeId !== undefined ? off.factorTypeId : factorId) ||
+            normalizeTeamRole(off.role);
+          if (offId && offName && role) {
+            record(offId, offName, role);
+          }
+        }
+      }
+
+      // 2. Secondary: SwipperContext submission history (driver / mission commander / dispatcher only)
       const swipperCtx = findSwipperContext();
       const hist = swipperCtx && swipperCtx.submissionHistory;
       if (hist && typeof hist === 'object') {
@@ -1038,25 +1501,62 @@
         for (const [arr, role] of lists) {
           if (!Array.isArray(arr)) continue;
           for (const item of arr) {
-            if (item && item.tz && item.displayName) {
-              const savedName = upsertSavedPersonFullName(item.tz, item.displayName, role);
-              if (savedName) learned.push(savedName);
-            }
+            if (!item || typeof item !== 'object') continue;
+            const itemId = extractOfficialIdFromObj(item);
+            const itemName = extractOfficialNameFromObj(item);
+            if (itemId && itemName) record(itemId, itemName, role);
           }
+        }
+      }
+
+      // 3. Fallback: Step 2 role cards DOM (when missionCtx.officials is absent or lacks names)
+      const domOfficials = extractStep2ResolvedOfficialsFromDom();
+      for (const off of domOfficials) {
+        record(off.id, off.name, off.role);
+      }
+
+      // 4. Fallback: Open ticket crew section ("צוות משימה") paired with pendingNameLookup / legacy placeholders
+      const crewByRole = extractOpenTicketCrewNamesByRole();
+      const crewRoles = [
+        { key: 'driver', role: 'נהג' },
+        { key: 'disp', role: 'מפקד משלח' },
+        { key: 'cmd', role: 'מפקד משימה' }
+      ];
+      for (const cr of crewRoles) {
+        const crewName = crewByRole[cr.role];
+        if (!crewName) continue;
+        const pendingId = appData.pendingNameLookup && appData.pendingNameLookup[cr.key];
+        if (pendingId) {
+          record(pendingId, crewName, cr.role);
+          continue;
+        }
+        const legacyPlaceholder = (appData.people || []).find(
+          p => p && isPlaceholderPersonName(p) && normalizeTeamRole(p.role) === cr.role
+        );
+        if (legacyPlaceholder && legacyPlaceholder.id) {
+          record(legacyPlaceholder.id, crewName, cr.role);
         }
       }
     } catch (_) {}
 
-    if (learned.length > 0) {
-      if (appData.pendingNameLookup) {
-        for (const k of Object.keys(appData.pendingNameLookup)) {
-          const p = appData.people.find(x => x.id === appData.pendingNameLookup[k]);
-          if (p && !p.needsName) delete appData.pendingNameLookup[k];
+    if (appData.pendingNameLookup && typeof appData.pendingNameLookup === 'object') {
+      for (const k of Object.keys(appData.pendingNameLookup)) {
+        const pid = String(appData.pendingNameLookup[k] || '').replace(/\D/g, '');
+        const p = (appData.people || []).find(x => x && x.id === pid);
+        if (p && !isPlaceholderPersonName(p)) {
+          delete appData.pendingNameLookup[k];
+          dirty = true;
         }
       }
+    }
+
+    if (dirty) {
       saveData();
+    }
+    if (learned.length > 0) {
       showToast(`✓ שם מלא נשמר אוטומטית: ${learned.join(', ')}`);
     }
+    return learned;
   }
 
   // Exact visibility check tuned for React MUI v5 (never rejects closed MuiAutocomplete/MuiSelect with aria-expanded="false"!)
@@ -1745,81 +2245,31 @@
 
   function registerPersonIdForAutoName(idVal, roleKey, roleLabel) {
     const cleanId = String(idVal || '').replace(/\D/g, '');
-    if (cleanId.length !== 9 || cleanId === appData.myId) return;
+    const canonicalRole = normalizeTeamRole(roleLabel || roleKey);
+    if (cleanId.length !== 9 || cleanId === appData.myId || !canonicalRole) return;
 
     if (!appData.pendingNameLookup || typeof appData.pendingNameLookup !== 'object') {
       appData.pendingNameLookup = {};
     }
     appData.pendingNameLookup[roleKey] = cleanId;
-
-    const existing = appData.people.find(p => p.id === cleanId);
-    if (!existing) {
-      appData.people.push({ name: 'ממתין לשם', id: cleanId, role: roleLabel, needsName: true });
-      showToast(`ת"ז ${cleanId} נשמרה — השם יושלם אוטומטית בפתיחת הכרטיס`);
-    }
     saveData();
   }
 
+  function clearPendingNameLookupForRole(roleKey) {
+    if (appData.pendingNameLookup && appData.pendingNameLookup[roleKey]) {
+      delete appData.pendingNameLookup[roleKey];
+      saveData();
+    }
+  }
+
   // Automatically pulls real Hebrew names from an open SmartBase work ticket ("צוות משימה")
-  // and updates any saved person who entered a new ID without a name!
+  // and updates last odometer & recent vehicle from "פרטי הרכב".
   function scrapeOpenTicketNamesAndOdometer() {
     const bodyText = document.body ? document.body.innerText : '';
     if (!bodyText.includes('צוות משימה')) return;
 
-    const roleMap = [
-      { key: 'driver', label: 'נהג' },
-      { key: 'disp', label: 'מפקד משלח' },
-      { key: 'cmd', label: 'מפקד משימה' }
-    ];
-
-    let updatedNames = [];
-
-    for (const role of roleMap) {
-      const pendingId = appData.pendingNameLookup && appData.pendingNameLookup[role.key];
-      // Also check if any saved person has needsName:true for this role
-      const isPlaceholderName = (p) =>
-        Boolean(p.needsName) ||
-        p.name === 'ממתין לשם' ||
-        /^(משלח|נהג|מפקד משימה)\s*\(\d{4}\)$/.test(String(p.name || '').trim());
-
-      const targetPerson =
-        (pendingId && appData.people.find(p => p.id === pendingId)) ||
-        appData.people.find(p => isPlaceholderName(p) && (p.role === role.label || (role.key === 'disp' && p.role === 'משלח')));
-
-      if (!targetPerson) continue;
-
-      // Find the exact role label element (e.g. "מפקד משלח", "נהג", "מפקד משימה") under "צוות משימה"
-      const roleNodes = Array.from(document.querySelectorAll('*'))
-        .filter(el => isVisible(el) && el.children.length === 0 && el.textContent.trim() === role.label);
-
-      for (const roleNode of roleNodes) {
-        // Look at previous sibling or parent's children for the Hebrew full name right above the role label
-        let nameText = '';
-        if (roleNode.previousElementSibling && isVisible(roleNode.previousElementSibling)) {
-          nameText = roleNode.previousElementSibling.textContent.trim();
-        }
-        if (!nameText && roleNode.parentElement) {
-          const sibTexts = Array.from(roleNode.parentElement.children)
-            .filter(c => c !== roleNode && isVisible(c))
-            .map(c => c.textContent.trim())
-            .filter(t => t.length >= 3 && t.length <= 40 && /[\u0590-\u05FF]/.test(t) && !t.includes('ענ"א') && !t.includes('ק"מ'));
-          if (sibTexts.length > 0) nameText = sibTexts[0];
-        }
-
-        if (nameText && nameText.length >= 3 && /[\u0590-\u05FF]/.test(nameText) && nameText !== role.label) {
-          const prevName = targetPerson.name;
-          if (targetPerson.needsName || prevName === 'ממתין לשם' || prevName.includes('(')) {
-            targetPerson.name = nameText;
-            targetPerson.needsName = false;
-            if (appData.pendingNameLookup && appData.pendingNameLookup[role.key] === targetPerson.id) {
-              delete appData.pendingNameLookup[role.key];
-            }
-            updatedNames.push(nameText);
-            break;
-          }
-        }
-      }
-    }
+    // Crew name resolution is handled cleanly by learnNamesFromSmartBaseState() (saves ONLY id + name + role)
+    learnNamesFromSmartBaseState();
 
     // Bonus: auto-update last odometer & recent vehicle from "פרטי הרכב" (e.g. "מספר רכב צ- 727198", "ק"מ סופי 32397")
     const plateMatch = bodyText.match(/מספר רכב\s*צ?-?\s*(\d{4,9})/);
@@ -1832,11 +2282,6 @@
         appData.lastOdometers[p] = o;
         recordVehicleUsage(p);
       }
-    }
-
-    if (updatedNames.length > 0) {
-      saveData();
-      showToast(`✓ שם נשמר מהכרטיס: ${updatedNames.join(', ')}`);
     }
   }
 
@@ -2696,10 +3141,11 @@
 
   async function triggerReactButtonByExactText(labels) {
     const list = Array.isArray(labels) ? labels : [labels];
-    const allBtns = Array.from(document.querySelectorAll('button')).filter(b => !b.closest('#sb-qf-host'));
+    const allBtns = Array.from(document.querySelectorAll('button, [role="button"]')).filter(b => !b.closest('#sb-qf-host'));
+    const norm = el => (el.textContent || '').replace(/\s+/g, ' ').trim();
     for (const txt of list) {
-      const btn = allBtns.find(b => isVisible(b) && b.textContent.trim() === txt) ||
-                  allBtns.find(b => b.textContent.trim() === txt);
+      const btn = allBtns.find(b => isVisible(b) && norm(b) === txt) ||
+                  allBtns.find(b => norm(b) === txt);
       if (btn) {
         safeReactClick(btn);
         highlightPageEl(btn);
@@ -2709,33 +3155,87 @@
     return null;
   }
 
-  async function fillOfficialIdByFactorType(factorTypeId, rawId) {
+  async function fillOfficialIdByFactorType(factorTypeId, rawId, timeoutMs = 6000) {
     const cleanId = String(rawId || '').replace(/\D/g, '').slice(0, 9);
-    if (!cleanId) return false;
+    if (cleanId.length !== 9) return false;
 
-    const idInput = await waitForCondition(() => {
-      return (
-        document.querySelector(`input[name="id"][id="${factorTypeId}"]`) ||
-        document.querySelector(`input[id="${factorTypeId}"]:not([name="phone"])`) ||
-        document.querySelector(`[id="id ${factorTypeId}"]`)
-      );
-    }, 1800, 100);
+    const idInput = await waitForCondition(() => findOfficialIdInput(factorTypeId), timeoutMs, 120);
+    if (!idInput) {
+      apTrace(`step2:noIdInput:role=${factorTypeId}:id=${maskIdNumber(cleanId)}`);
+      return false;
+    }
 
-    if (!idInput) return false;
-
+    let filledViaFiber = false;
     let f = getReactFiber(idInput);
     for (let d = 0; f && d < 32; d++, f = f.return) {
       const mp = f.memoizedProps;
       if (mp && typeof mp.onInputChange === 'function') {
-        await mp.onInputChange(null, cleanId, 'input');
-        highlightPageEl(idInput);
-        return true;
+        try {
+          await mp.onInputChange(null, cleanId, 'input');
+          filledViaFiber = true;
+          break;
+        } catch (_) {
+          filledViaFiber = false;
+        }
       }
     }
 
-    setNativeInputValue(idInput, cleanId);
-    idInput.dispatchEvent(new Event('blur', { bubbles: true }));
+    if (!filledViaFiber) {
+      setNativeInputValue(idInput, cleanId);
+      idInput.dispatchEvent(new Event('blur', { bubbles: true }));
+    } else {
+      highlightPageEl(idInput);
+    }
     return true;
+  }
+
+  async function fillAndVerifyOfficialRole(factorTypeId, rawId, resolveTimeoutMs = 6000) {
+    const def = OFFICIAL_ROLE_DEFS[factorTypeId];
+    const cleanId = String(rawId || '').replace(/\D/g, '').slice(0, 9);
+    if (!def || cleanId.length !== 9) return { filled: false, resolved: false };
+
+    const isOwnId = cleanId === appData.myId;
+    if (!isOwnId) {
+      registerPersonIdForAutoName(cleanId, def.key, def.role);
+    } else {
+      clearPendingNameLookupForRole(def.key);
+    }
+
+    const filled = await fillOfficialIdByFactorType(factorTypeId, cleanId, 6000);
+    if (!filled) {
+      showToast('ת"ז לא זוהתה ב-SmartBase');
+      return { filled: false, resolved: false };
+    }
+
+    const resolvedName = await waitForCondition(
+      () => resolveOfficialNameNow(factorTypeId, cleanId),
+      resolveTimeoutMs,
+      150
+    );
+
+    learnNamesFromSmartBaseState();
+
+    if (isOwnId) {
+      if (!resolvedName) {
+        apTrace(`step2:idNotResolved:role=${def.key}:id=${maskIdNumber(cleanId)}`);
+        showToast('ת"ז לא זוהתה ב-SmartBase');
+        return { filled: true, resolved: false };
+      }
+      apTrace(`step2:idResolved:role=${def.key}:id=${maskIdNumber(cleanId)}`);
+      return { filled: true, resolved: true };
+    }
+
+    const saved = (appData.people || []).find(p => p && String(p.id || '').replace(/\D/g, '') === cleanId);
+    const landedWithRealName = Boolean(resolvedName && saved && !isPlaceholderPersonName(saved));
+    if (!landedWithRealName) {
+      apTrace(`step2:idNotResolved:role=${def.key}:id=${maskIdNumber(cleanId)}`);
+      showToast('ת"ז לא זוהתה ב-SmartBase');
+      return { filled: true, resolved: false };
+    }
+
+    clearPendingNameLookupForRole(def.key);
+    apTrace(`step2:idResolved:role=${def.key}:id=${maskIdNumber(cleanId)}`);
+    return { filled: true, resolved: true };
   }
 
   async function executeStep2OnPage() {
@@ -2772,6 +3272,7 @@
 
       // 2. Driver (FACTOR_TYPE_IDS.DRIVER = 1)
       if (extState.driverChoice === 'me') {
+        clearPendingNameLookupForRole('driver');
         await triggerReactButtonByExactText(['אני נהג']);
         await delay(180);
       } else {
@@ -2779,9 +3280,8 @@
         await delay(220);
         const drvId = extState.driverPersonId === NEW_ID_VAL ? extState.driverCustomId : extState.driverPersonId;
         if (drvId) {
-          await fillOfficialIdByFactorType(1, drvId);
-          if (extState.driverPersonId === NEW_ID_VAL && drvId.length === 9) {
-            registerPersonIdForAutoName(drvId, 'driver', 'נהג');
+          const res = await fillAndVerifyOfficialRole(1, drvId);
+          if (extState.driverPersonId === NEW_ID_VAL && res.resolved) {
             extState.driverPersonId = drvId;
             extState.driverCustomId = '';
           }
@@ -2790,6 +3290,7 @@
 
       // 3. Mission Commander (FACTOR_TYPE_IDS.MISSION_COMMANDER = 3)
       if (extState.cmdChoice === 'me') {
+        clearPendingNameLookupForRole('cmd');
         await triggerReactButtonByExactText(['אני מפקד משימה', 'אני מפקד']);
         await delay(180);
       } else {
@@ -2797,9 +3298,8 @@
         await delay(220);
         const cmdId = extState.cmdPersonId === NEW_ID_VAL ? extState.cmdCustomId : extState.cmdPersonId;
         if (cmdId) {
-          await fillOfficialIdByFactorType(3, cmdId);
-          if (extState.cmdPersonId === NEW_ID_VAL && cmdId.length === 9) {
-            registerPersonIdForAutoName(cmdId, 'cmd', 'מפקד משימה');
+          const res = await fillAndVerifyOfficialRole(3, cmdId);
+          if (extState.cmdPersonId === NEW_ID_VAL && res.resolved) {
             extState.cmdPersonId = cmdId;
             extState.cmdCustomId = '';
           }
@@ -2810,15 +3310,16 @@
       //    Note: Privileged users (Keva/AAZ/Vehicle Officer) also get "אני מפקד משלח" / "בחירת מפקד משלח" toggle buttons!
       const dispId = extState.dispPersonId === NEW_ID_VAL ? extState.dispCustomId : extState.dispPersonId;
       const isDispMe = extState.dispChoice === 'me' || (extState.dispChoice !== 'person' && dispId && appData.myId && dispId === appData.myId);
-      const hasSelfMeshaleahBtn = Array.from(document.querySelectorAll('button'))
-        .some(b => !b.closest('#sb-qf-host') && (b.textContent.trim() === 'אני מפקד משלח' || b.textContent.trim() === 'אני משלח'));
+      const hasSelfMeshaleahBtn = Array.from(document.querySelectorAll('button, [role="button"]'))
+        .some(b => !b.closest('#sb-qf-host') && ((b.textContent || '').replace(/\s+/g, ' ').trim() === 'אני מפקד משלח' || (b.textContent || '').replace(/\s+/g, ' ').trim() === 'אני משלח'));
 
       if (isDispMe) {
+        clearPendingNameLookupForRole('disp');
         if (hasSelfMeshaleahBtn) {
           await triggerReactButtonByExactText(['אני מפקד משלח', 'אני משלח']);
           await delay(180);
         } else if (appData.myId) {
-          await fillOfficialIdByFactorType(2, appData.myId);
+          await fillAndVerifyOfficialRole(2, appData.myId);
         }
       } else {
         if (hasSelfMeshaleahBtn) {
@@ -2826,9 +3327,8 @@
           await delay(220);
         }
         if (dispId) {
-          await fillOfficialIdByFactorType(2, dispId);
-          if (extState.dispPersonId === NEW_ID_VAL && dispId.length === 9) {
-            registerPersonIdForAutoName(dispId, 'disp', 'מפקד משלח');
+          const res = await fillAndVerifyOfficialRole(2, dispId);
+          if (extState.dispPersonId === NEW_ID_VAL && res.resolved) {
             extState.dispPersonId = dispId;
             extState.dispCustomId = '';
           }
@@ -2874,7 +3374,7 @@
     }
 
     // -------------------------------------------------------------------------
-    // B. DOM Fallback (for smartbase.html local demo)
+    // B. DOM Fallback (for smartbase.html local demo / non-context Step 2)
     // -------------------------------------------------------------------------
     if (extState.selectedVehiclePlate) {
       const plateEl = findField('plate');
@@ -2885,21 +3385,20 @@
     }
 
     if (extState.driverChoice === 'me') {
+      clearPendingNameLookupForRole('driver');
       const btn = findButtonByText(['אני נהג']);
       if (btn) robustClick(btn);
       await delay(200);
-      const drvEl = findField('driverId');
+      const drvEl = findOfficialIdInput(1) || findField('driverId');
       if (drvEl && isVisible(drvEl) && appData.myId) setNativeInputValue(drvEl, appData.myId);
     } else {
       const btn = findButtonByText(['בחירת נהג']);
       if (btn) robustClick(btn);
       await delay(260);
       const drvId = extState.driverPersonId === NEW_ID_VAL ? extState.driverCustomId : extState.driverPersonId;
-      const drvEl = findField('driverId');
-      if (drvEl && drvId) {
-        setNativeInputValue(drvEl, drvId);
-        if (extState.driverPersonId === NEW_ID_VAL && drvId.length === 9) {
-          registerPersonIdForAutoName(drvId, 'driver', 'נהג');
+      if (drvId) {
+        const res = await fillAndVerifyOfficialRole(1, drvId);
+        if (extState.driverPersonId === NEW_ID_VAL && res.resolved) {
           extState.driverPersonId = drvId;
           extState.driverCustomId = '';
         }
@@ -2907,21 +3406,20 @@
     }
 
     if (extState.cmdChoice === 'me') {
+      clearPendingNameLookupForRole('cmd');
       const btn = findButtonByText(['אני מפקד משימה', 'אני מפקד']);
       if (btn) robustClick(btn);
       await delay(200);
-      const cmdEl = findField('cmdId');
+      const cmdEl = findOfficialIdInput(3) || findField('cmdId');
       if (cmdEl && isVisible(cmdEl) && appData.myId) setNativeInputValue(cmdEl, appData.myId);
     } else {
       const btn = findButtonByText(['בחירת מפקד משימה', 'בחירת מפקד']);
       if (btn) robustClick(btn);
       await delay(260);
       const cmdId = extState.cmdPersonId === NEW_ID_VAL ? extState.cmdCustomId : extState.cmdPersonId;
-      const cmdEl = findField('cmdId');
-      if (cmdEl && cmdId) {
-        setNativeInputValue(cmdEl, cmdId);
-        if (extState.cmdPersonId === NEW_ID_VAL && cmdId.length === 9) {
-          registerPersonIdForAutoName(cmdId, 'cmd', 'מפקד משימה');
+      if (cmdId) {
+        const res = await fillAndVerifyOfficialRole(3, cmdId);
+        if (extState.cmdPersonId === NEW_ID_VAL && res.resolved) {
           extState.cmdPersonId = cmdId;
           extState.cmdCustomId = '';
         }
@@ -2929,10 +3427,11 @@
     }
 
     if (extState.dispChoice === 'me') {
+      clearPendingNameLookupForRole('disp');
       const btn = findButtonByText(['אני מפקד משלח', 'אני משלח']);
       if (btn) robustClick(btn);
       await delay(180);
-      const dispEl = findField('dispId');
+      const dispEl = findOfficialIdInput(2) || findField('dispId');
       if (dispEl && isVisible(dispEl) && appData.myId) {
         setNativeInputValue(dispEl, appData.myId);
         dispEl.dispatchEvent(new Event('blur', { bubbles: true }));
@@ -2943,15 +3442,10 @@
       await delay(200);
       const dispId = extState.dispPersonId === NEW_ID_VAL ? extState.dispCustomId : extState.dispPersonId;
       if (dispId) {
-        const dispEl = findField('dispId');
-        if (dispEl) {
-          setNativeInputValue(dispEl, dispId);
-          dispEl.dispatchEvent(new Event('blur', { bubbles: true }));
-          if (extState.dispPersonId === NEW_ID_VAL && dispId.length === 9) {
-            registerPersonIdForAutoName(dispId, 'disp', 'מפקד משלח');
-            extState.dispPersonId = dispId;
-            extState.dispCustomId = '';
-          }
+        const res = await fillAndVerifyOfficialRole(2, dispId);
+        if (extState.dispPersonId === NEW_ID_VAL && res.resolved) {
+          extState.dispPersonId = dispId;
+          extState.dispCustomId = '';
         }
       }
     }
@@ -5199,6 +5693,7 @@
         .filter(x => x.rank < 99)
         .sort((a, b) => {
           if (a.rank !== b.rank) return a.rank - b.rank;
+          if (Boolean(b.item.isRoleMatch) !== Boolean(a.item.isRoleMatch)) return b.item.isRoleMatch ? 1 : -1;
           if (Boolean(b.item.isRecent) !== Boolean(a.item.isRecent)) return b.item.isRecent ? 1 : -1;
           return a.idx - b.idx;
         })
@@ -5469,17 +5964,23 @@
       return items;
     };
 
-    const buildPeopleItems = (raw) => {
-      const items = sortedPeople.map(p => ({
-        value: p.id,
-        label: `${p.name} (${p.id})`,
-        displayValue: `${p.name} (${p.id})`,
-        searchText: `${p.name} ${p.id} ${p.role || ''}`,
-        isRecent: p.isRecent,
-        badge: p.isRecent ? formatRelativeDay(p.recentTs) : (p.role || '')
-      }));
+    const buildPeopleItems = (raw, preferredRole) => {
+      const livePeople = getSortedPeople();
+      const canonicalPref = normalizeTeamRole(preferredRole);
+      const items = livePeople.map(p => {
+        const normRole = normalizeTeamRole(p.role) || p.role || '';
+        return {
+          value: p.id,
+          label: `${p.name} (${p.id})`,
+          displayValue: `${p.name} (${p.id})`,
+          searchText: `${p.name} ${p.id} ${normRole}`,
+          isRecent: p.isRecent,
+          isRoleMatch: Boolean(canonicalPref && normRole === canonicalPref),
+          badge: normRole || (p.isRecent ? formatRelativeDay(p.recentTs) : '')
+        };
+      });
       const digits = String(raw || '').replace(/\D/g, '');
-      if (digits.length === 9 && !sortedPeople.some(p => p.id === digits)) {
+      if (digits.length === 9 && !livePeople.some(p => p.id === digits)) {
         items.unshift({
           value: NEW_ID_VAL,
           customId: digits,
@@ -5610,18 +6111,18 @@
     shadow.querySelectorAll('[data-c-choice]').forEach(b => b.addEventListener('click', () => { extState.cmdChoice = b.getAttribute('data-c-choice'); render(); }));
     shadow.querySelectorAll('[data-disp-choice]').forEach(b => b.addEventListener('click', () => { extState.dispChoice = b.getAttribute('data-disp-choice'); render(); }));
 
-    const wireRolePerson = (inputId, listId, clrId, idKey, customKey) => {
+    const wireRolePerson = (inputId, listId, clrId, idKey, customKey, roleLabel) => {
       const inp = shadow.getElementById(inputId);
       if (!inp) return;
       wireAutocomplete({
         inputEl: inp,
         listEl: shadow.getElementById(listId),
         clearEl: shadow.getElementById(clrId),
-        getItems: buildPeopleItems,
+        getItems: raw => buildPeopleItems(raw, roleLabel),
         onInputRaw: raw => {
           const digits = String(raw || '').replace(/\D/g, '').slice(0, 9);
           if (digits.length === 9) {
-            const existing = sortedPeople.find(p => p.id === digits);
+            const existing = (appData.people || []).find(p => p && p.id === digits);
             if (existing) {
               extState[idKey] = existing.id;
               extState[customKey] = '';
@@ -5652,9 +6153,9 @@
       });
     };
 
-    wireRolePerson('ext-drv-search', 'ext-drv-list', 'ext-drv-clr', 'driverPersonId', 'driverCustomId');
-    wireRolePerson('ext-cmd-search', 'ext-cmd-list', 'ext-cmd-clr', 'cmdPersonId', 'cmdCustomId');
-    wireRolePerson('ext-disp-search', 'ext-disp-list', 'ext-disp-clr', 'dispPersonId', 'dispCustomId');
+    wireRolePerson('ext-drv-search', 'ext-drv-list', 'ext-drv-clr', 'driverPersonId', 'driverCustomId', 'נהג');
+    wireRolePerson('ext-cmd-search', 'ext-cmd-list', 'ext-cmd-clr', 'cmdPersonId', 'cmdCustomId', 'מפקד משימה');
+    wireRolePerson('ext-disp-search', 'ext-disp-list', 'ext-disp-clr', 'dispPersonId', 'dispCustomId', 'מפקד משלח');
 
     shadow.getElementById('ext-back-step1').addEventListener('click', () => { extState.step = 1; render(); });
     shadow.getElementById('ext-next-step2').addEventListener('click', () => {
@@ -5988,12 +6489,15 @@
           <input id="new-person-id" class="input" type="text" inputmode="numeric" maxlength="9" placeholder="תעודת זהות" />
         </div>
         <button id="btn-add-person" type="button" class="dark-btn">+ הוסף אדם</button>
-        ${appData.people.map((p, idx) => `
+        ${appData.people.map((p, idx) => {
+          const roleBadge = p.role && !String(p.name || '').includes(`(${p.role})`) ? ` (${p.role})` : '';
+          return `
           <div class="list-row">
-            <span class="truncate">${escapeHtml(p.name)} — ${escapeHtml(p.id)}</span>
+            <span class="truncate">${escapeHtml(p.name)}${escapeHtml(roleBadge)} — ${escapeHtml(p.id)}</span>
             <button type="button" class="del-btn" data-del-person="${idx}">מחק</button>
           </div>
-        `).join('')}
+        `;
+        }).join('')}
       </div>
 
       <div class="card accent">
@@ -6215,7 +6719,7 @@
           vis: isVisible(el),
           cls: String(el.className || '').slice(0, 60),
           lbl: getAccessibleLabel(el).slice(0, 50),
-          txt: (el.value || el.textContent || '').trim().slice(0, 35)
+          txt: String(el.value || el.textContent || '').trim().replace(/\b\d{9}\b/g, m => maskIdNumber(m)).slice(0, 35)
         }));
       const report = JSON.stringify({ v: SCRIPT_VERSION, url: location.href, step: detectCurrentPageStep(), els }, null, 2);
       await copyToClipboard(report, 'העתק דוח אבחון:');
@@ -6273,6 +6777,7 @@
         crewRoles: crew.map(c => ({ role: c.role, hasPhone: Boolean(c.phone) })),
         telLinkCount: telLinks.length,
         buttons: btns,
+        step2Fields: inspectStep2OfficialFields(),
         step3Debug: {
           detectedStep: detectCurrentPageStep(),
           hasMissionCtx: Boolean(findMissionContext()),
