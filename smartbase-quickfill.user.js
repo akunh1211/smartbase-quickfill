@@ -41,6 +41,7 @@
   const SANDBOX_SESSION_KEY = 'sb_qf_sandbox_session';
   const SIGN_WATCH_KEY = 'sb_qf_sign_watch';
   const BROWSER_TRIP_KEY = 'sb_qf_browser_trip';
+  const MAX_RECENTS = 3;
 
   const TRIP_PURPOSES = [
     'תפקיד', 'נסיעה פרטית', 'אחזקה', 'חניית לילה', 'נסיעת מבחן לרכב',
@@ -188,19 +189,43 @@
       const def = getDefaultData();
       if (!parsed || typeof parsed !== 'object') return def;
       const legacyCounts = parsed.purposeCounts && typeof parsed.purposeCounts === 'object' ? parsed.purposeCounts : def.purposeCounts;
-      const migratedPurposes = Array.isArray(parsed.recentPurposes)
-        ? parsed.recentPurposes.filter(x => x && TRIP_PURPOSES.includes(x.value))
+      const rawRecentPurposes = Array.isArray(parsed.recentPurposes)
+        ? parsed.recentPurposes
+            .filter(x => x && TRIP_PURPOSES.includes(x.value))
+            .slice()
+            .sort((a, b) => Number(b.ts || 0) - Number(a.ts || 0))
         : Object.keys(legacyCounts)
             .filter(p => TRIP_PURPOSES.includes(p))
             .sort((a, b) => Number(legacyCounts[b] || 0) - Number(legacyCounts[a] || 0))
             .map((value, i) => ({ value, ts: Date.now() - i * 1000 }));
-      const recentVehicles = Array.isArray(parsed.recentVehicles) ? parsed.recentVehicles : [];
+      const migratedPurposes = [];
+      const seenPurp = new Set();
+      for (const rp of rawRecentPurposes) {
+        if (!rp || !rp.value || seenPurp.has(rp.value)) continue;
+        seenPurp.add(rp.value);
+        migratedPurposes.push({ value: rp.value, ts: Number(rp.ts || 0) });
+        if (migratedPurposes.length >= MAX_RECENTS) break;
+      }
+      const rawRecentVehicles = Array.isArray(parsed.recentVehicles) ? parsed.recentVehicles : [];
       const vehicles = Array.isArray(parsed.vehicles) ? parsed.vehicles.slice() : [];
-      for (const rv of recentVehicles) {
+      for (const rv of rawRecentVehicles) {
         const p = String(rv && rv.plate || '').trim();
         if (p.length >= 4 && !vehicles.some(v => String(v.plate || '').trim() === p)) {
           vehicles.push({ name: String(rv.name || '').trim() || 'רכב', plate: p });
         }
+      }
+      const recentVehicles = [];
+      const seenVeh = new Set();
+      const sortedRawRecVeh = rawRecentVehicles
+        .filter(rv => rv && String(rv.plate || '').trim())
+        .slice()
+        .sort((a, b) => Number(b.ts || 0) - Number(a.ts || 0));
+      for (const rv of sortedRawRecVeh) {
+        const p = String(rv.plate || '').trim();
+        if (seenVeh.has(p)) continue;
+        seenVeh.add(p);
+        recentVehicles.push({ plate: p, name: String(rv.name || '').trim(), ts: Number(rv.ts || 0) });
+        if (recentVehicles.length >= MAX_RECENTS) break;
       }
       return {
         myId: typeof parsed.myId === 'string' ? parsed.myId.replace(/\D/g, '').slice(0, 9) : '',
@@ -579,12 +604,29 @@
       .replace(/'/g, '&#39;');
   }
 
+  function getRecentPurposes() {
+    const raw = Array.isArray(appData.recentPurposes) ? appData.recentPurposes : [];
+    const sorted = raw
+      .filter(item => item && item.value && TRIP_PURPOSES.includes(item.value))
+      .slice()
+      .sort((a, b) => Number(b.ts || 0) - Number(a.ts || 0));
+    const seen = new Set();
+    const out = [];
+    for (const item of sorted) {
+      if (seen.has(item.value)) continue;
+      seen.add(item.value);
+      out.push({ value: item.value, ts: Number(item.ts || 0) });
+      if (out.length >= MAX_RECENTS) break;
+    }
+    return out;
+  }
+
   function getSortedTripPurposes() {
-    const recents = Array.isArray(appData.recentPurposes) ? appData.recentPurposes : [];
+    const recents = getRecentPurposes();
     const seen = new Set();
     const ordered = [];
     for (const item of recents) {
-      if (item && item.value && TRIP_PURPOSES.includes(item.value) && !seen.has(item.value)) {
+      if (!seen.has(item.value)) {
         seen.add(item.value);
         ordered.push(item.value);
       }
@@ -604,7 +646,7 @@
     appData.recentPurposes = [
       { value: purpose, ts: Date.now() },
       ...appData.recentPurposes.filter(x => x && x.value !== purpose)
-    ].slice(0, 20);
+    ].slice(0, MAX_RECENTS);
     if (!appData.purposeCounts || typeof appData.purposeCounts !== 'object') appData.purposeCounts = {};
     appData.purposeCounts[purpose] = Number(appData.purposeCounts[purpose] || 0) + 1;
     saveData();
@@ -619,12 +661,45 @@
     return 'לאחרונה';
   }
 
+  function parseVehicleInput(raw) {
+    const s = String(raw || '').replace(/\s+/g, ' ').trim();
+    if (!s) return { plate: '', nickname: '' };
+    const match = s.match(/(?:צ\s*[-–—]?\s*)?(\d[\d-]{2,10}\d|\d{4,9})/);
+    if (!match) {
+      return { plate: '', nickname: s };
+    }
+    const plate = match[1].replace(/\D/g, '');
+    if (plate.length < 4 || plate.length > 9) {
+      return { plate: '', nickname: s };
+    }
+    const rest = (s.slice(0, match.index) + ' ' + s.slice(match.index + match[0].length))
+      .replace(/[()[\]{}•|/\\]+/g, ' ')
+      .replace(/^[\s\-–—:,]+|[\s\-–—:,]+$/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const nickname = rest && rest !== 'צ' && rest !== 'רכב' ? rest : '';
+    return { plate, nickname };
+  }
+
   function ensureVehicleSaved(plate, nickname) {
     const cleanPlate = String(plate || '').trim();
     if (cleanPlate.length < 4) return false;
     if (!Array.isArray(appData.vehicles)) appData.vehicles = [];
-    if (!appData.vehicles.some(v => String(v.plate || '').trim() === cleanPlate)) {
-      appData.vehicles.push({ name: String(nickname || '').trim() || 'רכב', plate: cleanPlate });
+    const cleanNick = String(nickname || '').trim();
+    const existing = appData.vehicles.find(v => String(v.plate || '').trim() === cleanPlate);
+    if (!existing) {
+      appData.vehicles.push({ name: cleanNick || 'רכב', plate: cleanPlate });
+      return true;
+    }
+    if (cleanNick && cleanNick !== 'רכב' && (!existing.name || existing.name === 'רכב')) {
+      existing.name = cleanNick;
+      if (Array.isArray(appData.recentVehicles)) {
+        for (const rv of appData.recentVehicles) {
+          if (rv && String(rv.plate || '').trim() === cleanPlate) {
+            rv.name = cleanNick;
+          }
+        }
+      }
       return true;
     }
     return false;
@@ -633,27 +708,37 @@
   function recordVehicleUsage(plate, nickname) {
     const cleanPlate = String(plate || '').trim();
     if (!cleanPlate) return;
-    ensureVehicleSaved(cleanPlate, nickname);
+    const cleanNick = String(nickname || '').trim();
+    ensureVehicleSaved(cleanPlate, cleanNick);
     const saved = (appData.vehicles || []).find(v => String(v.plate || '').trim() === cleanPlate);
-    const name = String(nickname || (saved && saved.name) || '').trim();
+    const name = (cleanNick && cleanNick !== 'רכב')
+      ? cleanNick
+      : String((saved && saved.name) || '').trim();
     if (!Array.isArray(appData.recentVehicles)) appData.recentVehicles = [];
     appData.recentVehicles = [
       { plate: cleanPlate, name, ts: Date.now() },
-      ...appData.recentVehicles.filter(x => x && x.plate !== cleanPlate)
-    ].slice(0, 12);
+      ...appData.recentVehicles.filter(x => x && String(x.plate || '').trim() !== cleanPlate)
+    ].slice(0, MAX_RECENTS);
     saveData();
   }
 
   function getSortedVehicles() {
-    const recents = Array.isArray(appData.recentVehicles) ? appData.recentVehicles : [];
+    const rawRecents = Array.isArray(appData.recentVehicles) ? appData.recentVehicles : [];
+    const recents = rawRecents
+      .filter(r => r && String(r.plate || '').trim())
+      .slice()
+      .sort((a, b) => Number(b.ts || 0) - Number(a.ts || 0));
     const savedMap = new Map((appData.vehicles || []).map(v => [String(v.plate || '').trim(), v]));
     const seen = new Set();
     const list = [];
 
+    let recentCount = 0;
     for (const r of recents) {
       const p = String(r && r.plate || '').trim();
       if (!p || seen.has(p)) continue;
+      if (recentCount >= MAX_RECENTS) break;
       seen.add(p);
+      recentCount++;
       const saved = savedMap.get(p);
       list.push({
         plate: p,
@@ -828,6 +913,8 @@
     quickPurpose: appData.routes[0]?.purpose || 'תפקיד',
     quickTripType: appData.routes[0]?.tripType || 'נסיעה מנהלתית',
     selectedVehiclePlate: getSortedVehicles()[0]?.plate || '',
+    newVehicleNickname: '',
+    pendingNicknamePlate: '',
     driverChoice: 'me',
     driverPersonId: getSortedPeople()[0]?.id || '',
     driverCustomId: '',
@@ -1386,40 +1473,178 @@
     return out;
   }
 
+  function isFirstWorkTicketPage() {
+    const bodyText = document.body ? (document.body.innerText || document.body.textContent || '') : '';
+    if (!bodyText) return false;
+    const isCreationWizard =
+      bodyText.includes('שיבוץ רכב וצוות') ||
+      bodyText.includes('בחירת מפקד משלח') ||
+      bodyText.includes('תכנון הנסיעה') ||
+      bodyText.includes('לאן נוסעים?');
+    if (isCreationWizard) return false;
+    return (
+      bodyText.includes('צוות משימה') ||
+      bodyText.includes('צוות המשימה') ||
+      bodyText.includes('צוות הנסיעה') ||
+      bodyText.includes('פרטי הרכב') ||
+      bodyText.includes('סטטוס הבקשה') ||
+      bodyText.includes('פרטי המשימה') ||
+      bodyText.includes('פרטי הנסיעה')
+    );
+  }
+
+  function parseRolesList(text) {
+    const clean = String(text || '').replace(/\s+/g, ' ').trim();
+    if (!clean || clean.length > 60) return [];
+    return clean
+      .split(/[,/•|]+|\s+ו(?=(?:מפקד|נהג|משלח))/)
+      .map(part => normalizeTeamRole(part.trim()))
+      .filter(Boolean);
+  }
+
+  function getNextElementSiblingSafe(el) {
+    if (!el) return null;
+    if (el.nextElementSibling) return el.nextElementSibling;
+    if (!el.parentElement || !el.parentElement.children) return null;
+    const kids = Array.from(el.parentElement.children);
+    const idx = kids.indexOf(el);
+    return idx >= 0 && idx + 1 < kids.length ? kids[idx + 1] : null;
+  }
+
   function extractOpenTicketCrewNamesByRole() {
     const result = {};
-    const bodyText = document.body ? (document.body.innerText || document.body.textContent || '') : '';
-    if (!bodyText.includes('צוות משימה')) return result;
+    if (!isFirstWorkTicketPage()) return result;
 
-    const allNodes = Array.from(document.querySelectorAll('*'))
-      .filter(el => !el.closest('#sb-qf-host') && el.children.length === 0 && isDisplayedInDom(el));
+    const crewHeadings = ['צוות משימה', 'צוות המשימה', 'צוות הנסיעה', 'משתתפים', 'גורמים מאשרים'];
 
-    for (const roleNode of allNodes) {
-      const txt = (roleNode.textContent || '').replace(/\s+/g, ' ').trim();
-      if (!txt || txt.length > 45) continue;
-      const matchedRoles = txt
-        .split(/[,/•]+/)
-        .map(part => normalizeTeamRole(part.trim()))
-        .filter(Boolean);
-      if (matchedRoles.length === 0) continue;
-
-      let nameText = '';
-      if (roleNode.previousElementSibling && isDisplayedInDom(roleNode.previousElementSibling)) {
-        nameText = (roleNode.previousElementSibling.textContent || '').replace(/\s+/g, ' ').trim();
+    // Prefer the bottom crew section container on the first work-ticket page
+    let scanRoot = document.body;
+    try {
+      const headingCandidates = Array.from(document.querySelectorAll('*'))
+        .filter(el => !el.closest('#sb-qf-host') && el.children.length === 0 && isDisplayedInDom(el))
+        .filter(el => {
+          const t = (el.textContent || '').replace(/\s+/g, ' ').trim();
+          return crewHeadings.includes(t);
+        });
+      for (const hEl of headingCandidates) {
+        let cur = hEl.parentElement;
+        for (let d = 0; cur && cur !== document.body && d < 5; d++, cur = cur.parentElement) {
+          const ct = (cur.textContent || '').replace(/\s+/g, ' ');
+          if (/(נהג|מפקד משימה|מפקד משלח|משלח)/.test(ct)) {
+            scanRoot = cur;
+            break;
+          }
+        }
+        if (scanRoot !== document.body) break;
       }
-      if (!isValidResolvedPersonName(nameText) && roleNode.parentElement) {
-        const sibTexts = Array.from(roleNode.parentElement.children)
-          .filter(c => c !== roleNode && isDisplayedInDom(c))
-          .map(c => (c.textContent || '').replace(/\s+/g, ' ').trim())
-          .filter(t => isValidResolvedPersonName(t));
-        if (sibTexts.length > 0) nameText = sibTexts[0];
-      }
-      if (!isValidResolvedPersonName(nameText)) continue;
+    } catch (_) {}
 
-      const cleanName = sanitizeResolvedPersonName(nameText);
-      for (const roleLabel of matchedRoles) {
-        if (!result[roleLabel]) result[roleLabel] = cleanName;
+    const scanContainer = (rootEl) => {
+      if (!rootEl) return;
+      const allNodes = Array.from(rootEl.querySelectorAll('*'))
+        .filter(el =>
+          !el.closest('#sb-qf-host') &&
+          !el.closest('button, input, select, textarea, a[href^="tel:"]') &&
+          el.children.length === 0 &&
+          isDisplayedInDom(el)
+        );
+
+      const isRoleOrHeadingText = (t) => {
+        const c = String(t || '').replace(/\s+/g, ' ').trim();
+        if (!c) return true;
+        if (crewHeadings.includes(c)) return true;
+        return parseRolesList(c).length > 0;
+      };
+
+      const recordRoles = (roles, rawName) => {
+        if (!isValidResolvedPersonName(rawName)) return;
+        const cleanName = sanitizeResolvedPersonName(rawName);
+        for (const roleLabel of roles) {
+          if (!result[roleLabel]) result[roleLabel] = cleanName;
+        }
+      };
+
+      for (const roleNode of allNodes) {
+        const txt = (roleNode.textContent || '').replace(/\s+/g, ' ').trim();
+        if (!txt || txt.length > 80) continue;
+
+        // 1. Inline "role: name" / "role - name" / "name - role" / "שם הנהג - name"
+        const namedPrefixMatch = txt.match(/^שם\s+(?:ה)?(נהג|מפקד משימה|מפקד משלח|משלח)\s*[:\-–—]\s*(.+)$/);
+        if (namedPrefixMatch) {
+          const r = normalizeTeamRole(namedPrefixMatch[1]);
+          if (r) recordRoles([r], namedPrefixMatch[2]);
+          continue;
+        }
+        const splitMatch = txt.match(/^(.+?)\s*(?::|[-–—•])\s*(.+)$/);
+        if (splitMatch) {
+          const leftRoles = parseRolesList(splitMatch[1]);
+          const rightRoles = parseRolesList(splitMatch[2]);
+          if (leftRoles.length > 0 && isValidResolvedPersonName(splitMatch[2])) {
+            recordRoles(leftRoles, splitMatch[2]);
+            continue;
+          }
+          if (rightRoles.length > 0 && isValidResolvedPersonName(splitMatch[1])) {
+            recordRoles(rightRoles, splitMatch[1]);
+            continue;
+          }
+        }
+
+        // 2. Role label element paired with sibling or enclosing crew-row name element
+        const matchedRoles = parseRolesList(txt);
+        if (matchedRoles.length === 0) continue;
+
+        let nameText = '';
+        if (roleNode.previousElementSibling && isDisplayedInDom(roleNode.previousElementSibling)) {
+          const cand = (roleNode.previousElementSibling.textContent || '').replace(/\s+/g, ' ').trim();
+          if (!isRoleOrHeadingText(cand) && isValidResolvedPersonName(cand)) nameText = cand;
+        }
+        if (!isValidResolvedPersonName(nameText)) {
+          const nextSib = getNextElementSiblingSafe(roleNode);
+          if (nextSib && isDisplayedInDom(nextSib)) {
+            const cand = (nextSib.textContent || '').replace(/\s+/g, ' ').trim();
+            if (!isRoleOrHeadingText(cand) && isValidResolvedPersonName(cand)) nameText = cand;
+          }
+        }
+        if (!isValidResolvedPersonName(nameText) && roleNode.parentElement) {
+          const sibTexts = Array.from(roleNode.parentElement.children)
+            .filter(c => c !== roleNode && isDisplayedInDom(c))
+            .map(c => (c.textContent || '').replace(/\s+/g, ' ').trim())
+            .filter(t => !isRoleOrHeadingText(t) && isValidResolvedPersonName(t));
+          if (sibTexts.length > 0) nameText = sibTexts[0];
+        }
+        if (!isValidResolvedPersonName(nameText)) {
+          let row = roleNode.parentElement;
+          for (let depth = 0; depth < 3 && row && row !== document.body && row !== rootEl; depth++, row = row.parentElement) {
+            const rowTxt = (row.textContent || '').replace(/\s+/g, ' ').trim();
+            if (rowTxt.length > 220) break;
+            if (row.querySelectorAll('a[href^="tel:"]').length > 1) break;
+            const roleLeavesInRow = Array.from(row.querySelectorAll('*'))
+              .filter(el => el !== roleNode && el.children.length === 0 && isDisplayedInDom(el) && parseRolesList(el.textContent).length > 0);
+            if (roleLeavesInRow.length > 0) break;
+            const candNames = Array.from(row.querySelectorAll('*'))
+              .filter(el =>
+                el !== roleNode &&
+                el.children.length === 0 &&
+                !el.closest('button, a[href^="tel:"], #sb-qf-host') &&
+                isDisplayedInDom(el)
+              )
+              .map(el => (el.textContent || '').replace(/\s+/g, ' ').trim())
+              .filter(t => !isRoleOrHeadingText(t) && isValidResolvedPersonName(t));
+            if (candNames.length > 0) {
+              nameText = candNames[0];
+              break;
+            }
+          }
+        }
+        if (!isValidResolvedPersonName(nameText)) continue;
+
+        recordRoles(matchedRoles, nameText);
       }
+    };
+
+    scanContainer(scanRoot);
+    if (Object.keys(result).length === 0 && scanRoot !== document.body) {
+      scanContainer(document.body);
     }
     return result;
   }
@@ -1546,6 +1771,18 @@
         if (p && !isPlaceholderPersonName(p)) {
           delete appData.pendingNameLookup[k];
           dirty = true;
+          if (typeof extState !== 'undefined' && extState) {
+            if (k === 'driver' && extState.driverPersonId === '__NEW__' && extState.driverCustomId === pid) {
+              extState.driverPersonId = pid;
+              extState.driverCustomId = '';
+            } else if (k === 'cmd' && extState.cmdPersonId === '__NEW__' && extState.cmdCustomId === pid) {
+              extState.cmdPersonId = pid;
+              extState.cmdCustomId = '';
+            } else if (k === 'disp' && extState.dispPersonId === '__NEW__' && extState.dispCustomId === pid) {
+              extState.dispPersonId = pid;
+              extState.dispCustomId = '';
+            }
+          }
         }
       }
     }
@@ -2262,11 +2499,11 @@
     }
   }
 
-  // Automatically pulls real Hebrew names from an open SmartBase work ticket ("צוות משימה")
+  // Automatically pulls real Hebrew names from an open SmartBase work ticket (bottom crew section)
   // and updates last odometer & recent vehicle from "פרטי הרכב".
   function scrapeOpenTicketNamesAndOdometer() {
+    if (!isFirstWorkTicketPage()) return;
     const bodyText = document.body ? document.body.innerText : '';
-    if (!bodyText.includes('צוות משימה')) return;
 
     // Crew name resolution is handled cleanly by learnNamesFromSmartBaseState() (saves ONLY id + name + role)
     learnNamesFromSmartBaseState();
@@ -2515,7 +2752,7 @@
         display: flex;
         flex-wrap: wrap;
         gap: 6px;
-        margin-bottom: 6px;
+        margin-top: 2px;
       }
       .q-chip {
         border: 1px solid var(--border);
@@ -4324,6 +4561,7 @@
 
     if (arrivedDetail) {
       await delay(250);
+      scrapeOpenTicketNamesAndOdometer();
       startPendingSignWatcher();
       return true;
     }
@@ -5591,19 +5829,29 @@
     recordPlaceUsage(cleanOrigin);
     if (cleanStop) recordPlaceUsage(cleanStop);
     recordPlaceUsage(cleanDest);
-    if (extState.selectedVehiclePlate) recordVehicleUsage(extState.selectedVehiclePlate);
-    if (extState.driverChoice === 'person') {
-      const drvId = extState.driverPersonId === '__NEW__' ? extState.driverCustomId : extState.driverPersonId;
-      if (drvId) recordPersonUsage(drvId);
+    if (extState.selectedVehiclePlate) {
+      recordVehicleUsage(extState.selectedVehiclePlate, extState.newVehicleNickname);
+      extState.newVehicleNickname = '';
+      extState.pendingNicknamePlate = '';
     }
-    if (extState.cmdChoice === 'person') {
-      const cmdId = extState.cmdPersonId === '__NEW__' ? extState.cmdCustomId : extState.cmdPersonId;
-      if (cmdId) recordPersonUsage(cmdId);
-    }
-    if (extState.dispChoice === 'person') {
-      const dispId = extState.dispPersonId === '__NEW__' ? extState.dispCustomId : extState.dispPersonId;
-      if (dispId) recordPersonUsage(dispId);
-    }
+    const syncCrewRolePending = (choice, pid, cid, roleKey, roleLabel) => {
+      if (choice !== 'person') {
+        clearPendingNameLookupForRole(roleKey);
+        return;
+      }
+      const id = String(pid === '__NEW__' ? cid : pid || '').replace(/\D/g, '').slice(0, 9);
+      if (id.length !== 9) return;
+      recordPersonUsage(id);
+      const existing = (appData.people || []).find(p => p && String(p.id || '').replace(/\D/g, '') === id);
+      if (!existing || isPlaceholderPersonName(existing)) {
+        registerPersonIdForAutoName(id, roleKey, roleLabel);
+      } else {
+        clearPendingNameLookupForRole(roleKey);
+      }
+    };
+    syncCrewRolePending(extState.driverChoice, extState.driverPersonId, extState.driverCustomId, 'driver', 'נהג');
+    syncCrewRolePending(extState.cmdChoice, extState.cmdPersonId, extState.cmdCustomId, 'cmd', 'מפקד משימה');
+    syncCrewRolePending(extState.dispChoice, extState.dispPersonId, extState.dispCustomId, 'disp', 'מפקד משלח');
 
     isAutopilotRunning = true;
     window.__SB_QF_AUTOPILOT_TRACE__ = [];
@@ -5664,9 +5912,10 @@
     }
   }
 
-  function wireAutocomplete({ inputEl, listEl, clearEl, getItems, onSelect, onInputRaw, maxItems = 15 }) {
+  function wireAutocomplete({ inputEl, listEl, clearEl, rowEl, clearOnTap = false, getItems, onSelect, onInputRaw, maxItems = 15 }) {
     if (!inputEl || !listEl) return;
     let visibleItems = [];
+    let hasCommittedValue = Boolean(clearOnTap && inputEl.value && inputEl.value.trim().length > 0);
 
     const syncClearBtn = () => {
       if (clearEl) clearEl.classList.toggle('show', Boolean(inputEl.value && inputEl.value.length > 0));
@@ -5714,6 +5963,14 @@
       if (openList) listEl.classList.add('open');
     };
 
+    const clearAndOpen = () => {
+      inputEl.value = '';
+      hasCommittedValue = false;
+      syncClearBtn();
+      onSelect && onSelect(null);
+      renderList(true);
+    };
+
     let lastPickTs = 0;
     const pickIdx = (idx) => {
       const now = Date.now();
@@ -5722,6 +5979,7 @@
       if (!chosen) return;
       lastPickTs = now;
       inputEl.value = chosen.displayValue !== undefined ? chosen.displayValue : chosen.value;
+      hasCommittedValue = Boolean(clearOnTap && inputEl.value && inputEl.value.trim().length > 0);
       listEl.classList.remove('open');
       syncClearBtn();
       onSelect && onSelect(chosen);
@@ -5740,29 +5998,52 @@
       pickIdx(Number(btn.getAttribute('data-ac-idx')));
     });
 
+    if (clearOnTap) {
+      inputEl.addEventListener('pointerdown', () => {
+        if (hasCommittedValue) clearAndOpen();
+      });
+      inputEl.addEventListener('click', () => {
+        if (hasCommittedValue) clearAndOpen();
+        else renderList(true);
+      });
+      if (rowEl && rowEl !== inputEl) {
+        rowEl.addEventListener('click', e => {
+          if (e.target === inputEl) return;
+          if (hasCommittedValue) clearAndOpen();
+          else renderList(true);
+          inputEl.focus();
+        });
+      }
+    }
+
     inputEl.addEventListener('focus', () => {
+      if (clearOnTap && hasCommittedValue) {
+        clearAndOpen();
+        return;
+      }
       syncClearBtn();
       renderList(true);
     });
 
     inputEl.addEventListener('input', () => {
+      hasCommittedValue = false;
       syncClearBtn();
       onInputRaw && onInputRaw(inputEl.value);
       renderList(true);
     });
 
     inputEl.addEventListener('blur', () => {
+      if (clearOnTap) {
+        hasCommittedValue = Boolean(inputEl.value && inputEl.value.trim().length > 0);
+      }
       setTimeout(() => listEl.classList.remove('open'), 160);
     });
 
     if (clearEl) {
       clearEl.addEventListener('pointerdown', e => e.preventDefault());
       clearEl.addEventListener('click', () => {
-        inputEl.value = '';
-        syncClearBtn();
-        onSelect && onSelect(null);
+        clearAndOpen();
         inputEl.focus();
-        renderList(true);
       });
     }
 
@@ -5771,8 +6052,9 @@
 
   function renderStep1() {
     const sortedPurposes = getSortedTripPurposes();
-    const recentPurposeSet = new Set((appData.recentPurposes || []).map(x => x && x.value).filter(Boolean));
-    const topPurposes = sortedPurposes.slice(0, 3);
+    const recentPurposes = getRecentPurposes();
+    const recentPurposeSet = new Set(recentPurposes.map(x => x.value));
+    const recentPurposeChips = recentPurposes.map(x => x.value);
 
     bodyEl.innerHTML = `
       <div class="card accent">
@@ -5823,19 +6105,21 @@
 
       <div class="card">
         <label class="lbl" style="margin:0;">מטרת הנסיעה (האחרונות בראש)</label>
-        <div class="quick-chips">
-          ${topPurposes.map(p => `
-            <button type="button" data-q-purpose-chip="${escapeHtml(p)}" class="q-chip ${extState.quickPurpose === p ? 'active' : ''}">
-              🕒 ${escapeHtml(p)}
-            </button>
-          `).join('')}
-        </div>
         <select id="ext-q-purpose" class="select">
           ${sortedPurposes.map(p => {
             const label = recentPurposeSet.has(p) ? `🕒 ${p}` : p;
             return `<option value="${escapeHtml(p)}" ${extState.quickPurpose === p ? 'selected' : ''}>${escapeHtml(label)}</option>`;
           }).join('')}
         </select>
+        ${recentPurposeChips.length ? `
+          <div class="quick-chips" data-recents-for="purpose">
+            ${recentPurposeChips.map(p => `
+              <button type="button" data-q-purpose-chip="${escapeHtml(p)}" class="q-chip ${extState.quickPurpose === p ? 'active' : ''}">
+                🕒 ${escapeHtml(p)}
+              </button>
+            `).join('')}
+          </div>
+        ` : ''}
       </div>
 
       <div class="card">
@@ -5925,13 +6209,13 @@
   function renderStep2() {
     const NEW_ID_VAL = '__NEW__';
     const sortedVehicles = getSortedVehicles();
-    const recentVehChips = sortedVehicles.filter(v => v.recentTs > 0).slice(0, 4);
+    const recentVehChips = sortedVehicles.filter(v => v.recentTs > 0).slice(0, MAX_RECENTS);
     const sortedPeople = getSortedPeople();
 
     const formatVehicleDisplay = (plate) => {
       if (!plate) return '';
       const v = sortedVehicles.find(x => x.plate === plate);
-      return v && v.name ? `${v.name} (${v.plate})` : plate;
+      return v && v.name && v.name !== 'רכב' ? `${v.name} (${v.plate})` : plate;
     };
 
     const formatPersonDisplay = (personId, customId) => {
@@ -5950,16 +6234,32 @@
         isRecent: v.recentTs > 0,
         badge: v.recentTs > 0 ? formatRelativeDay(v.recentTs) : ''
       }));
-      const digits = String(raw || '').replace(/\D/g, '');
-      if (digits.length >= 4 && !(appData.vehicles || []).some(v => String(v.plate || '').trim() === digits)) {
-        items.push({
-          value: digits,
-          label: `➕ שמור ובחר רכב חדש: ${digits}`,
-          displayValue: digits,
-          searchText: digits,
-          isNewVehicle: true,
-          badge: 'חדש'
-        });
+      const parsed = parseVehicleInput(raw);
+      if (parsed.plate.length >= 4) {
+        const existingVeh = (appData.vehicles || []).find(v => String(v.plate || '').trim() === parsed.plate);
+        if (!existingVeh) {
+          const disp = parsed.nickname ? `${parsed.nickname} (${parsed.plate})` : parsed.plate;
+          items.push({
+            value: parsed.plate,
+            nickname: parsed.nickname,
+            label: `➕ שמור ובחר רכב חדש: ${disp}`,
+            displayValue: disp,
+            searchText: `${String(raw || '').trim()} ${parsed.plate} ${parsed.nickname}`.trim(),
+            isNewVehicle: true,
+            badge: 'חדש'
+          });
+        } else if (parsed.nickname && (!existingVeh.name || existingVeh.name === 'רכב')) {
+          const disp = `${parsed.nickname} (${parsed.plate})`;
+          items.push({
+            value: parsed.plate,
+            nickname: parsed.nickname,
+            label: `✏️ שמור כינוי לרכב ${parsed.plate}: ${parsed.nickname}`,
+            displayValue: disp,
+            searchText: `${String(raw || '').trim()} ${parsed.plate} ${parsed.nickname}`.trim(),
+            isNewVehicle: true,
+            badge: 'כינוי'
+          });
+        }
       }
       return items;
     };
@@ -5993,14 +6293,30 @@
       return items;
     };
 
+    const currentSavedVeh = (appData.vehicles || []).find(v => String(v.plate || '').trim() === String(extState.selectedVehiclePlate || '').trim());
+    const showNickInputInitially = Boolean(
+      extState.selectedVehiclePlate &&
+      extState.selectedVehiclePlate.replace(/\D/g, '').length >= 4 &&
+      (!currentSavedVeh || (extState.pendingNicknamePlate === extState.selectedVehiclePlate && (!currentSavedVeh.name || currentSavedVeh.name === 'רכב')))
+    );
+
     bodyEl.innerHTML = `
       <div class="card">
         <div class="row">
           <label class="lbl" style="margin:0;">מספר הרכב</label>
           <span style="font-size:11px;font-weight:700;color:#a5b4fc;">האחרונים בראש</span>
         </div>
+        <div class="ac-wrap">
+          <div id="ext-veh-row" class="ac-input-wrap">
+            <input id="ext-veh-search" class="input" type="text" autocomplete="off" value="${escapeHtml(formatVehicleDisplay(extState.selectedVehiclePlate))}" placeholder="הקלד כינוי רכב או ספרות (למשל: היילקס / 530)..." />
+          </div>
+          <div id="ext-veh-list" class="ac-list"></div>
+        </div>
+        <div id="ext-veh-nick-wrap" style="display:${showNickInputInitially ? 'block' : 'none'};">
+          <input id="ext-veh-nickname" class="input" type="text" autocomplete="off" value="${escapeHtml(extState.newVehicleNickname || '')}" placeholder="כינוי לרכב החדש (למשל: היילקס לבן)..." />
+        </div>
         ${recentVehChips.length ? `
-          <div class="quick-chips">
+          <div class="quick-chips" data-recents-for="vehicle">
             ${recentVehChips.map(v => `
               <button type="button" data-q-veh-chip="${escapeHtml(v.plate)}" class="q-chip ${extState.selectedVehiclePlate === v.plate ? 'active' : ''}">
                 🕒 ${escapeHtml(v.name && v.name !== 'רכב' ? `${v.name} • ${v.plate}` : v.plate)} (${escapeHtml(formatRelativeDay(v.recentTs))})
@@ -6008,13 +6324,6 @@
             `).join('')}
           </div>
         ` : ''}
-        <div class="ac-wrap">
-          <div class="ac-input-wrap">
-            <input id="ext-veh-search" class="input ac-input" type="text" autocomplete="off" value="${escapeHtml(formatVehicleDisplay(extState.selectedVehiclePlate))}" placeholder="הקלד כינוי רכב או ספרות (למשל: היילקס / 530)..." />
-            <button id="ext-veh-clr" type="button" class="ac-clear" title="נקה">✕</button>
-          </div>
-          <div id="ext-veh-list" class="ac-list"></div>
-        </div>
       </div>
 
       <div class="card">
@@ -6025,9 +6334,8 @@
         </div>
         ${extState.driverChoice === 'person' ? `
           <div class="ac-wrap">
-            <div class="ac-input-wrap">
-              <input id="ext-drv-search" class="input ac-input" type="text" autocomplete="off" value="${escapeHtml(formatPersonDisplay(extState.driverPersonId, extState.driverCustomId))}" placeholder="חפש לפי שם פרטי / משפחה / ת&quot;ז..." />
-              <button id="ext-drv-clr" type="button" class="ac-clear" title="נקה">✕</button>
+            <div id="ext-drv-row" class="ac-input-wrap">
+              <input id="ext-drv-search" class="input" type="text" autocomplete="off" value="${escapeHtml(formatPersonDisplay(extState.driverPersonId, extState.driverCustomId))}" placeholder="חפש לפי שם פרטי / משפחה / ת&quot;ז..." />
             </div>
             <div id="ext-drv-list" class="ac-list"></div>
           </div>
@@ -6042,9 +6350,8 @@
         </div>
         ${extState.cmdChoice === 'person' ? `
           <div class="ac-wrap">
-            <div class="ac-input-wrap">
-              <input id="ext-cmd-search" class="input ac-input" type="text" autocomplete="off" value="${escapeHtml(formatPersonDisplay(extState.cmdPersonId, extState.cmdCustomId))}" placeholder="חפש לפי שם פרטי / משפחה / ת&quot;ז..." />
-              <button id="ext-cmd-clr" type="button" class="ac-clear" title="נקה">✕</button>
+            <div id="ext-cmd-row" class="ac-input-wrap">
+              <input id="ext-cmd-search" class="input" type="text" autocomplete="off" value="${escapeHtml(formatPersonDisplay(extState.cmdPersonId, extState.cmdCustomId))}" placeholder="חפש לפי שם פרטי / משפחה / ת&quot;ז..." />
             </div>
             <div id="ext-cmd-list" class="ac-list"></div>
           </div>
@@ -6059,9 +6366,8 @@
         </div>
         ${extState.dispChoice === 'person' ? `
           <div class="ac-wrap">
-            <div class="ac-input-wrap">
-              <input id="ext-disp-search" class="input ac-input" type="text" autocomplete="off" value="${escapeHtml(formatPersonDisplay(extState.dispPersonId, extState.dispCustomId))}" placeholder="חפש שם משלח (למשל: שי) או ת&quot;ז..." />
-              <button id="ext-disp-clr" type="button" class="ac-clear" title="נקה">✕</button>
+            <div id="ext-disp-row" class="ac-input-wrap">
+              <input id="ext-disp-search" class="input" type="text" autocomplete="off" value="${escapeHtml(formatPersonDisplay(extState.dispPersonId, extState.dispCustomId))}" placeholder="חפש שם משלח (למשל: שי) או ת&quot;ז..." />
             </div>
             <div id="ext-disp-list" class="ac-list"></div>
           </div>
@@ -6074,50 +6380,135 @@
       </div>
     `;
 
+    const vehNickWrap = shadow.getElementById('ext-veh-nick-wrap');
+    const vehNickInput = shadow.getElementById('ext-veh-nickname');
+    const vehSearchInput = shadow.getElementById('ext-veh-search');
+
+    const syncVehNickVisibility = (plate) => {
+      if (!vehNickWrap) return;
+      const cleanPlate = String(plate || '').replace(/\D/g, '');
+      if (cleanPlate.length < 4) {
+        vehNickWrap.style.display = 'none';
+        return;
+      }
+      const existing = (appData.vehicles || []).find(v => String(v.plate || '').trim() === cleanPlate);
+      const needsNick = !existing || (extState.pendingNicknamePlate === cleanPlate && (!existing.name || existing.name === 'רכב'));
+      vehNickWrap.style.display = needsNick ? 'block' : 'none';
+    };
+
+    if (vehNickInput) {
+      vehNickInput.addEventListener('input', () => {
+        const nick = vehNickInput.value.trim();
+        extState.newVehicleNickname = nick;
+        const plate = String(extState.selectedVehiclePlate || '').trim();
+        if (plate.length >= 4 && extState.pendingNicknamePlate === plate) {
+          const saved = (appData.vehicles || []).find(v => String(v.plate || '').trim() === plate);
+          if (saved) {
+            saved.name = nick || 'רכב';
+            if (Array.isArray(appData.recentVehicles)) {
+              for (const rv of appData.recentVehicles) {
+                if (rv && String(rv.plate || '').trim() === plate) rv.name = saved.name;
+              }
+            }
+            saveData();
+            if (vehSearchInput) {
+              vehSearchInput.value = nick ? `${nick} (${plate})` : plate;
+            }
+          }
+        }
+      });
+    }
+
     shadow.querySelectorAll('[data-q-veh-chip]').forEach(btn => {
       btn.addEventListener('click', () => {
         extState.selectedVehiclePlate = btn.getAttribute('data-q-veh-chip');
+        extState.newVehicleNickname = '';
+        extState.pendingNicknamePlate = '';
         recordVehicleUsage(extState.selectedVehiclePlate);
         render();
       });
     });
 
     wireAutocomplete({
-      inputEl: shadow.getElementById('ext-veh-search'),
+      inputEl: vehSearchInput,
       listEl: shadow.getElementById('ext-veh-list'),
-      clearEl: shadow.getElementById('ext-veh-clr'),
+      rowEl: shadow.getElementById('ext-veh-row'),
+      clearOnTap: true,
       getItems: buildVehicleItems,
       onInputRaw: raw => {
-        const digits = String(raw || '').replace(/\D/g, '');
-        if (digits.length >= 4) extState.selectedVehiclePlate = digits;
-        else if (!raw.trim()) extState.selectedVehiclePlate = '';
+        const parsed = parseVehicleInput(raw);
+        if (parsed.plate.length >= 4) {
+          extState.selectedVehiclePlate = parsed.plate;
+          if (parsed.nickname) {
+            extState.newVehicleNickname = parsed.nickname;
+            if (vehNickInput && vehNickInput.value !== parsed.nickname) {
+              vehNickInput.value = parsed.nickname;
+            }
+          }
+          syncVehNickVisibility(parsed.plate);
+        } else if (!String(raw || '').trim()) {
+          extState.selectedVehiclePlate = '';
+          extState.newVehicleNickname = '';
+          extState.pendingNicknamePlate = '';
+          if (vehNickInput) vehNickInput.value = '';
+          syncVehNickVisibility('');
+        } else {
+          extState.selectedVehiclePlate = '';
+          syncVehNickVisibility('');
+        }
       },
       onSelect: item => {
         if (!item) {
           extState.selectedVehiclePlate = '';
+          extState.newVehicleNickname = '';
+          extState.pendingNicknamePlate = '';
+          if (vehNickInput) vehNickInput.value = '';
+          syncVehNickVisibility('');
           return;
         }
-        const added = ensureVehicleSaved(item.value);
+        const effectiveNick = String(item.nickname || (item.isNewVehicle ? extState.newVehicleNickname : '') || '').trim();
+        const added = ensureVehicleSaved(item.value, effectiveNick);
         extState.selectedVehiclePlate = item.value;
-        recordVehicleUsage(item.value);
-        if (added || item.isNewVehicle) {
-          showToast(`רכב ${item.value} נשמר ב"רכבים שמורים" ✓`);
-          render();
+        recordVehicleUsage(item.value, effectiveNick);
+        if ((added || item.isNewVehicle) && !effectiveNick) {
+          extState.pendingNicknamePlate = item.value;
+          extState.newVehicleNickname = '';
+        } else {
+          extState.pendingNicknamePlate = '';
+          extState.newVehicleNickname = '';
         }
+        if (added || item.isNewVehicle) {
+          const toastLabel = effectiveNick ? `${effectiveNick} (${item.value})` : item.value;
+          showToast(`רכב ${toastLabel} נשמר ב"רכבים שמורים" ✓`);
+        }
+        render();
       }
     });
 
-    shadow.querySelectorAll('[data-d-choice]').forEach(b => b.addEventListener('click', () => { extState.driverChoice = b.getAttribute('data-d-choice'); render(); }));
-    shadow.querySelectorAll('[data-c-choice]').forEach(b => b.addEventListener('click', () => { extState.cmdChoice = b.getAttribute('data-c-choice'); render(); }));
-    shadow.querySelectorAll('[data-disp-choice]').forEach(b => b.addEventListener('click', () => { extState.dispChoice = b.getAttribute('data-disp-choice'); render(); }));
+    shadow.querySelectorAll('[data-d-choice]').forEach(b => b.addEventListener('click', () => {
+      extState.driverChoice = b.getAttribute('data-d-choice');
+      if (extState.driverChoice === 'me') clearPendingNameLookupForRole('driver');
+      render();
+    }));
+    shadow.querySelectorAll('[data-c-choice]').forEach(b => b.addEventListener('click', () => {
+      extState.cmdChoice = b.getAttribute('data-c-choice');
+      if (extState.cmdChoice === 'me') clearPendingNameLookupForRole('cmd');
+      render();
+    }));
+    shadow.querySelectorAll('[data-disp-choice]').forEach(b => b.addEventListener('click', () => {
+      extState.dispChoice = b.getAttribute('data-disp-choice');
+      if (extState.dispChoice === 'me') clearPendingNameLookupForRole('disp');
+      render();
+    }));
 
-    const wireRolePerson = (inputId, listId, clrId, idKey, customKey, roleLabel) => {
+    const wireRolePerson = (inputId, listId, rowId, idKey, customKey, roleKey, roleLabel) => {
       const inp = shadow.getElementById(inputId);
       if (!inp) return;
       wireAutocomplete({
         inputEl: inp,
         listEl: shadow.getElementById(listId),
-        clearEl: shadow.getElementById(clrId),
+        rowEl: shadow.getElementById(rowId),
+        clearOnTap: true,
         getItems: raw => buildPeopleItems(raw, roleLabel),
         onInputRaw: raw => {
           const digits = String(raw || '').replace(/\D/g, '').slice(0, 9);
@@ -6126,42 +6517,74 @@
             if (existing) {
               extState[idKey] = existing.id;
               extState[customKey] = '';
+              if (isPlaceholderPersonName(existing)) {
+                registerPersonIdForAutoName(existing.id, roleKey, roleLabel);
+              } else {
+                clearPendingNameLookupForRole(roleKey);
+              }
             } else {
               extState[idKey] = NEW_ID_VAL;
               extState[customKey] = digits;
+              registerPersonIdForAutoName(digits, roleKey, roleLabel);
             }
-          } else if (!raw.trim()) {
+          } else if (!String(raw || '').trim()) {
             extState[idKey] = '';
             extState[customKey] = '';
+            clearPendingNameLookupForRole(roleKey);
           }
         },
         onSelect: item => {
           if (!item) {
             extState[idKey] = '';
             extState[customKey] = '';
+            clearPendingNameLookupForRole(roleKey);
             return;
           }
           if (item.value === NEW_ID_VAL) {
             extState[idKey] = NEW_ID_VAL;
             extState[customKey] = item.customId || '';
+            if (item.customId) registerPersonIdForAutoName(item.customId, roleKey, roleLabel);
           } else {
             extState[idKey] = item.value;
             extState[customKey] = '';
             recordPersonUsage(item.value);
+            const existing = (appData.people || []).find(p => p && p.id === item.value);
+            if (existing && isPlaceholderPersonName(existing)) {
+              registerPersonIdForAutoName(item.value, roleKey, roleLabel);
+            } else {
+              clearPendingNameLookupForRole(roleKey);
+            }
           }
         }
       });
     };
 
-    wireRolePerson('ext-drv-search', 'ext-drv-list', 'ext-drv-clr', 'driverPersonId', 'driverCustomId', 'נהג');
-    wireRolePerson('ext-cmd-search', 'ext-cmd-list', 'ext-cmd-clr', 'cmdPersonId', 'cmdCustomId', 'מפקד משימה');
-    wireRolePerson('ext-disp-search', 'ext-disp-list', 'ext-disp-clr', 'dispPersonId', 'dispCustomId', 'מפקד משלח');
+    wireRolePerson('ext-drv-search', 'ext-drv-list', 'ext-drv-row', 'driverPersonId', 'driverCustomId', 'driver', 'נהג');
+    wireRolePerson('ext-cmd-search', 'ext-cmd-list', 'ext-cmd-row', 'cmdPersonId', 'cmdCustomId', 'cmd', 'מפקד משימה');
+    wireRolePerson('ext-disp-search', 'ext-disp-list', 'ext-disp-row', 'dispPersonId', 'dispCustomId', 'disp', 'מפקד משלח');
 
     shadow.getElementById('ext-back-step1').addEventListener('click', () => { extState.step = 1; render(); });
     shadow.getElementById('ext-next-step2').addEventListener('click', () => {
       if (extState.selectedVehiclePlate && extState.selectedVehiclePlate.replace(/\D/g, '').length >= 4) {
-        recordVehicleUsage(extState.selectedVehiclePlate);
+        recordVehicleUsage(extState.selectedVehiclePlate, extState.newVehicleNickname);
       }
+      extState.newVehicleNickname = '';
+      extState.pendingNicknamePlate = '';
+      const registerIfPending = (choice, pid, cid, roleKey, roleLabel) => {
+        if (choice !== 'person') {
+          clearPendingNameLookupForRole(roleKey);
+          return;
+        }
+        const id = String(pid === NEW_ID_VAL ? cid : pid || '').replace(/\D/g, '').slice(0, 9);
+        if (id.length !== 9) return;
+        const existing = (appData.people || []).find(p => p && p.id === id);
+        if (!existing || isPlaceholderPersonName(existing)) {
+          registerPersonIdForAutoName(id, roleKey, roleLabel);
+        }
+      };
+      registerIfPending(extState.driverChoice, extState.driverPersonId, extState.driverCustomId, 'driver', 'נהג');
+      registerIfPending(extState.cmdChoice, extState.cmdPersonId, extState.cmdCustomId, 'cmd', 'מפקד משימה');
+      registerIfPending(extState.dispChoice, extState.dispPersonId, extState.dispCustomId, 'disp', 'מפקד משלח');
       extState.step = 3;
       render();
     });
