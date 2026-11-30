@@ -6357,7 +6357,7 @@
     }
   }
 
-  function wireAutocomplete({ inputEl, listEl, clearEl, rowEl, clearOnTap = false, getItems, onSelect, onInputRaw, getCommittedSnapshot, onRestore, isCommitted, maxItems = 15 }) {
+  function wireAutocomplete({ inputEl, listEl, clearEl, rowEl, clearOnTap = false, sticky = false, getItems, onSelect, onInputRaw, getCommittedSnapshot, onRestore, isCommitted, maxItems = 15 }) {
     if (!inputEl || !listEl) return;
     let visibleItems = [];
     let hasCommittedValue = Boolean(clearOnTap && inputEl.value && inputEl.value.trim().length > 0);
@@ -6365,6 +6365,11 @@
     let lastCommittedSnapshot = (hasCommittedValue && typeof getCommittedSnapshot === 'function')
       ? getCommittedSnapshot()
       : null;
+
+    // Sticky mode (crew fields): a picked person is only changed by a NEW pick (or a valid new 9-digit ID).
+    // Tapping/focusing never clears it; typing only searches; leaving the field without a pick restores it.
+    let stickyDisplay = (sticky && inputEl.value && inputEl.value.trim()) ? inputEl.value : '';
+    let stickyTyped = false;
 
     const syncClearBtn = () => {
       if (clearEl) clearEl.classList.toggle('show', Boolean(inputEl.value && inputEl.value.length > 0));
@@ -6382,8 +6387,9 @@
       return best;
     };
 
+    let stickyBrowseAll = false;
     const renderList = (openList) => {
-      const raw = inputEl.value || '';
+      const raw = (sticky && stickyBrowseAll) ? '' : (inputEl.value || '');
       const nq = normHeb(raw);
       const all = getItems(raw) || [];
       const ranked = all
@@ -6457,6 +6463,7 @@
       lastPickTs = now;
       acSwallowClicksUntil = now + 450;
       inputEl.value = chosen.displayValue !== undefined ? chosen.displayValue : chosen.value;
+      if (sticky) { stickyDisplay = inputEl.value; stickyTyped = false; stickyBrowseAll = false; }
       hasCommittedValue = Boolean(clearOnTap && inputEl.value && inputEl.value.trim().length > 0);
       listEl.classList.remove('open');
       syncClearBtn();
@@ -6483,6 +6490,56 @@
       if (!btn) return;
       pickIdx(Number(btn.getAttribute('data-ac-idx')));
     });
+
+    if (sticky) {
+      const openBrowse = () => {
+        stickyBrowseAll = !stickyTyped;
+        renderList(true);
+        try { if (!stickyTyped && typeof inputEl.select === 'function') inputEl.select(); } catch (_) {}
+      };
+      inputEl.addEventListener('focus', openBrowse);
+      inputEl.addEventListener('click', openBrowse);
+      if (rowEl && rowEl !== inputEl) {
+        rowEl.addEventListener('click', e => {
+          if (e.target === inputEl) return;
+          inputEl.focus();
+          openBrowse();
+        });
+      }
+      inputEl.addEventListener('input', () => {
+        stickyTyped = true;
+        stickyBrowseAll = false;
+        syncClearBtn();
+        const digitsTyped = String(inputEl.value || '').replace(/\D/g, '');
+        if (digitsTyped.length === 9 && onInputRaw) onInputRaw(inputEl.value);
+        renderList(true);
+      });
+      inputEl.addEventListener('blur', () => {
+        if (stickyTyped) {
+          const digitsTyped = String(inputEl.value || '').replace(/\D/g, '');
+          const typedIdCommitted = digitsTyped.length === 9 && (typeof isCommitted === 'function' ? Boolean(isCommitted()) : true);
+          if (typedIdCommitted) stickyDisplay = inputEl.value;
+          else inputEl.value = stickyDisplay;
+        }
+        stickyTyped = false;
+        stickyBrowseAll = false;
+        syncClearBtn();
+        setTimeout(() => listEl.classList.remove('open'), 160);
+      });
+      if (clearEl) {
+        clearEl.addEventListener('pointerdown', e => e.preventDefault());
+        clearEl.addEventListener('click', () => {
+          inputEl.value = '';
+          stickyDisplay = '';
+          stickyTyped = false;
+          syncClearBtn();
+          onSelect && onSelect(null);
+          inputEl.focus();
+        });
+      }
+      syncClearBtn();
+      return;
+    }
 
     if (clearOnTap) {
       inputEl.addEventListener('pointerdown', () => {
@@ -7075,6 +7132,7 @@
         listEl: shadow.getElementById(listId),
         rowEl: shadow.getElementById(rowId),
         clearOnTap: true,
+        sticky: true,
         getItems: raw => buildPeopleItems(raw, roleLabel),
         getCommittedSnapshot: () => ({
           id: extState[idKey] || '',

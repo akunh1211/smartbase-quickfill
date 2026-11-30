@@ -552,10 +552,25 @@ async function runTests() {
       const inp = h.shadow.getElementById(c.inputId);
       const list = h.shadow.getElementById(c.listId);
       assert(inp.value.length > 0, `${c.inputId} starts populated`);
+      const before = inp.value;
+      const idBefore = extState[c.stateKey];
+      assert(idBefore, `${c.stateKey} starts with a pick`);
+      // Sticky: tap, focus, pointerdown never wipe a selection
+      inp.dispatchEvent({ type: 'pointerdown' });
+      inp.focus();
       inp.dispatchEvent({ type: 'click' });
-      assert.strictEqual(inp.value, '', `Tapping ${c.inputId} clears it`);
-      assert.strictEqual(extState[c.stateKey], '', `Tapping ${c.inputId} clears ${c.stateKey}`);
+      assert.strictEqual(inp.value, before, `Tapping ${c.inputId} keeps the picked person`);
+      assert.strictEqual(extState[c.stateKey], idBefore, `Tapping ${c.inputId} keeps ${c.stateKey}`);
       assert.strictEqual(list.classList.contains('open'), true, `${c.listId} opens on tap`);
+      assert(list.querySelectorAll('[data-ac-idx]').length >= 2, `${c.listId} browse list shows people on tap`);
+      // Typing starts a search but must not drop the pick; leaving without a pick restores the display
+      inp.value = 'zzz-nothing';
+      inp.dispatchEvent({ type: 'input' });
+      assert.strictEqual(extState[c.stateKey], idBefore, `Typing in ${c.inputId} keeps ${c.stateKey} until a new pick`);
+      inp.blur();
+      assert.strictEqual(inp.value, before, `Leaving ${c.inputId} without a pick restores the picked person`);
+      assert.strictEqual(extState[c.stateKey], idBefore);
+      inp.focus();
 
       inp.value = c.query;
       inp.dispatchEvent({ type: 'input' });
@@ -571,16 +586,16 @@ async function runTests() {
       const inp = h.shadow.getElementById('ext-disp-search');
       const list = h.shadow.getElementById('ext-disp-list');
       inp.dispatchEvent({ type: 'click' });
-      inp.value = 'יואב';
+      inp.value = 'רועי';
       inp.dispatchEvent({ type: 'input' });
       const items = list.querySelectorAll('[data-ac-idx]');
       assert(items.length >= 1);
       list.dispatchEvent({ type: 'pointerdown', target: items[0], preventDefault() {} });
-      assert.notStrictEqual(extState.dispPersonId, '111111111', 'pointerdown alone must not pick');
+      assert.notStrictEqual(extState.dispPersonId, '444444444', 'pointerdown alone must not pick');
       assert.strictEqual(list.classList.contains('open'), true, 'list stays open after pointerdown');
       h.fakeDate.frozen = true;
       list.dispatchEvent({ type: 'click', target: items[0] });
-      assert.strictEqual(extState.dispPersonId, '111111111');
+      assert.strictEqual(extState.dispPersonId, '444444444');
       extState.step = 2;
       const back = h.shadow.getElementById('ext-back-step1');
       back.dispatchEvent({ type: 'click', target: back });
@@ -917,9 +932,12 @@ async function runTests() {
     assert(drvList.innerHTML.includes('>אתמול<'), 'C6: Yesterday non-team-role person shows אתמול badge');
     assert(drvList.innerHTML.includes('>נהג<'), 'C6: Team role person keeps team role badge');
 
-    // C8: Blur with empty field restores previous committed value (crew)
-    assert.strictEqual(drvInput.value, '', 'Cleared on tap');
-    assert.strictEqual(extState.driverPersonId, '', 'State cleared while editing');
+    // C8 (sticky): tap keeps the pick; erasing the text and leaving restores it
+    assert.strictEqual(drvInput.value, 'דוד לוי (222222222)', 'Sticky: tap does not clear');
+    assert.strictEqual(extState.driverPersonId, '222222222', 'Sticky: state kept on tap');
+    drvInput.value = '';
+    drvInput.dispatchEvent({ type: 'input' });
+    assert.strictEqual(extState.driverPersonId, '222222222', 'Sticky: erasing text keeps pick until a new pick');
     drvInput.dispatchEvent({ type: 'blur' });
     assert.strictEqual(drvInput.value, 'דוד לוי (222222222)', 'C8: Blur on empty restores previous committed crew display');
     assert.strictEqual(extState.driverPersonId, '222222222', 'C8: Blur on empty restores previous committed driverPersonId');
