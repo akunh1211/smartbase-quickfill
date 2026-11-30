@@ -1670,7 +1670,7 @@
         if (resolvedName || inputDigits) {
           try {
             if (typeof logPeopleSave === 'function') {
-              logPeopleSave({ role: def.role, id: idVal, nameLen: sanitizeResolvedPersonName(resolvedName).length, outcome: 'REJECTED', reason: 'no_id', src: 'step2_dom' }, { dedupeMs: 15000 });
+              logPeopleSave({ role: def.role, id: idVal, nameLen: sanitizeResolvedPersonName(resolvedName).length, outcome: 'SKIPPED', reason: 'no_id_chip', src: 'step2_dom' }, { dedupeMs: 15000 });
             }
           } catch (_) {}
         }
@@ -3724,8 +3724,21 @@
 
     const saved = (appData.people || []).find(p => p && String(p.id || '').replace(/\D/g, '') === cleanId);
     const landedWithRealName = Boolean(resolvedName && saved && !isPlaceholderPersonName(saved));
-    if (!landedWithRealName) {
+    // Person already saved with a real name: SmartBase may not return a name for people it does not
+    // know (empty name/phone on its card). That is not a failure; keep the saved name, no error toast.
+    if (!landedWithRealName && !resolvedName && saved && !isPlaceholderPersonName(saved)) {
       clearPendingNameLookupForRole(def.key);
+      try {
+        if (typeof logPeopleSave === 'function') {
+          logPeopleSave({ role: def.role, id: cleanId, nameLen: sanitizeResolvedPersonName(saved.name).length, outcome: 'SKIPPED', reason: 'saved_name_kept', src: 'step2_fill' });
+        }
+      } catch (_) {}
+      apTrace(`step2:idSavedNameKept:role=${def.key}:id=${maskIdNumber(cleanId)}`);
+      return { filled: true, resolved: true };
+    }
+    if (!landedWithRealName) {
+      // Keep the pending id so the name can still be learned later (ticket crew section) if SmartBase shows it.
+      if (resolvedName) clearPendingNameLookupForRole(def.key);
       try {
         if (typeof logPeopleSave === 'function') {
           let failReason = 'lookup_timeout';
@@ -3743,7 +3756,7 @@
         }
       } catch (_) {}
       apTrace(`step2:idNotResolved:role=${def.key}:id=${maskIdNumber(cleanId)}`);
-      showToast('ת"ז לא זוהתה ב-SmartBase');
+      showToast('SmartBase לא החזיר שם לת"ז הזו, השם לא נשמר. אפשר להוסיף שם ידנית בניהול');
       return { filled: true, resolved: false };
     }
 
