@@ -303,7 +303,7 @@ public class MainActivity extends Activity {
         ));
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             // no system autofill / password-manager popups over the text fields (they steal focus and hide the keyboard)
-            webView.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+            webView.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
         }
         root.addView(webView);
         setContentView(root);
