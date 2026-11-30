@@ -1783,6 +1783,12 @@
       return false;
     }
     if (pendingLookupTicketContext !== curTicket) {
+      // The ticket we just created (its id was captured from SmartBase's create response) is exactly the one whose crew we want to pair.
+      const createdId = String(window.__SB_QF_LAST_CREATED_TICKET_ID__ || '');
+      if (createdId && createdId === String(curTicket)) {
+        pendingLookupTicketContext = curTicket;
+        return false;
+      }
       appData.pendingNameLookup = {};
       pendingLookupTicketContext = curTicket;
       return true;
@@ -2148,7 +2154,8 @@
 
       // 4. Fallback: Open ticket crew section ("צוות משימה") paired with pendingNameLookup / legacy placeholders
       const curTicketForCrew = (typeof getCurrentPendingTicketContext === 'function') ? getCurrentPendingTicketContext() : '';
-      const blockCrew = Boolean(curTicketForCrew && pairingExcludedTickets[curTicketForCrew]) || (!forceCrew && (
+      const isJustCreated = Boolean(curTicketForCrew && String(window.__SB_QF_LAST_CREATED_TICKET_ID__ || '') === String(curTicketForCrew));
+      const blockCrew = (!isJustCreated && Boolean(curTicketForCrew && pairingExcludedTickets[curTicketForCrew])) || (!forceCrew && (
         (typeof extState !== 'undefined' && extState.open) ||
         (typeof isAutopilotRunning !== 'undefined' && isAutopilotRunning)
       ));
@@ -2167,9 +2174,10 @@
           try { delete crewIdHints[cr.key]; } catch (_) {}
           continue;
         }
-        const legacyPlaceholder = (appData.people || []).find(
+        const legacyList = (appData.people || []).filter(
           p => p && isPlaceholderPersonName(p) && normalizeTeamRole(p.role) === cr.role
         );
+        const legacyPlaceholder = legacyList.length === 1 ? legacyList[0] : null;   // several placeholders for one role: do not guess
         if (legacyPlaceholder && legacyPlaceholder.id) {
           record(legacyPlaceholder.id, crewName, cr.role, 'ticket_crew');
         } else {
