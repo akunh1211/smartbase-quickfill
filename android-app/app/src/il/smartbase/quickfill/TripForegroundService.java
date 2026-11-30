@@ -163,7 +163,7 @@ public class TripForegroundService extends Service implements LocationListener {
         try {
             long now = System.currentTimeMillis();
             double km = totalMeters / 1000.0;
-            int estOdo = startOdo > 0 ? startOdo + (int) Math.round(km) : 0;
+            int estOdo = startOdo > 0 ? startOdo + (int) Math.ceil(Math.max(0.0, km)) : 0;
             long elapsedSec = active && tripStartMs > 0 ? Math.max(0L, (now - tripStartMs) / 1000L) : 0L;
             long idleMinutes = active && lastMoveMs > 0 ? Math.max(0L, (now - lastMoveMs) / 60000L) : 0L;
 
@@ -348,6 +348,20 @@ public class TripForegroundService extends Service implements LocationListener {
                     isForegroundStarted = false;
                     postNotificationSafe(NOTIF_ID_ONGOING, watchNotif);
                 }
+            } else {
+                // startForegroundService() requires startForeground() again, even when a trip is already running.
+                try {
+                    Notification ongoing = buildOngoingNotification();
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        startForeground(NOTIF_ID_ONGOING, ongoing, hasLocationPermission()
+                                ? ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+                                : ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+                    } else {
+                        startForeground(NOTIF_ID_ONGOING, ongoing);
+                    }
+                    isForegroundStarted = true;
+                } catch (Exception ignored) {
+                }
             }
             acquireSignWakeLock();
             if (handler != null) {
@@ -493,8 +507,7 @@ public class TripForegroundService extends Service implements LocationListener {
 
     private boolean hasLocationPermission() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
-        return checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-                || checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+        return checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
     }
 
     private void registerLocationListeners() {
@@ -889,7 +902,7 @@ public class TripForegroundService extends Service implements LocationListener {
 
     private int computeEstimatedOdo() {
         double km = totalMeters / 1000.0;
-        return startOdo > 0 ? startOdo + (int) Math.round(km) : 0;
+        return startOdo > 0 ? startOdo + (int) Math.ceil(Math.max(0.0, km)) : 0;
     }
 
     private Notification buildOngoingNotification() {

@@ -30,8 +30,10 @@
   const sessionRecT0 = Date.now();
   function sessSanitize(v, maxLen) {
     let s = String(v === undefined || v === null ? '' : v);
-    s = s.replace(/(?:\+|00)?972[\s-]?\d[\d\s-]{7,10}\d/g, '<phone>');
+    s = s.replace(/(?:\+|00)?972[\s()-]*0?[\d\s()-]{7,12}\d/g, '<phone>');
+    s = s.replace(/(?<!\d)\(?0?5\d\)?[\s-]?\d{2,3}[\s-]?\d{2,4}[\s-]?\d{2,4}(?!\d)/g, '<phone>');
     s = s.replace(/\b0\d{1,2}[\s-]?\d{3}[\s-]?\d{4}\b/g, '<phone>');
+    s = s.replace(/(?<!\d)\d(?:[\s-]?\d){6,8}(?!\d)/g, m => { const d = m.replace(/\D/g, ''); return '*'.repeat(d.length - 3) + d.slice(-3); });
     s = s.replace(/\d{4,}/g, m => '*'.repeat(m.length - 3) + m.slice(-3));
     s = s.replace(/\s+/g, ' ').trim();
     return s.slice(0, maxLen || 120);
@@ -76,9 +78,10 @@
       const bits = [tag + (type ? '[' + type + ']' : '')];
       const id = el.id || g('name');
       if (id) bits.push('#' + id);
-      const lab = g('aria-label') || g('placeholder') || g('data-testid');
-      if (lab) bits.push('"' + lab + '"');
-      else if ((tag === 'button' || tag === 'a') && el.textContent) bits.push('"' + String(el.textContent).trim().slice(0, 24) + '"');
+      const role = g('role');
+      if (role) bits.push('role=' + role);
+      const tid = g('data-testid');
+      if (tid) bits.push('"' + tid + '"');
       return sessSanitize(bits.join(' '), 90);
     } catch (_) { return '?'; }
   }
@@ -1247,7 +1250,10 @@
   }
 
   function maskIdsInDiagText(str) {
-    return String(str || '').replace(/(?<!\d)\d(?:[\s-]?\d){6,8}(?!\d)/g, m => {
+    return String(str || '')
+      .replace(/(?:\+|00)?972[\s()-]*0?[\d\s()-]{7,12}\d/g, '<PHONE>')
+      .replace(/(?<!\d)\(?0\d{1,2}\)?[\s-]?\d{3}[\s-]?\d{4}(?!\d)/g, '<PHONE>')
+      .replace(/(?<!\d)\d(?:[\s-]?\d){6,8}(?!\d)/g, m => {
       const digits = m.replace(/\D/g, '');
       return digits.length >= 7 && digits.length <= 9 ? maskIdNumber(digits) : m;
     });
@@ -2040,7 +2046,7 @@
     if (!h || !h.id || Date.now() - h.ts > 45 * 60 * 1000) return '';
     return h.id;
   }
-  function learnNamesFromSmartBaseState() {
+  function learnNamesFromSmartBaseState(forceCrew) {
     const learned = [];
     let dirty = false;
 
@@ -2105,7 +2111,7 @@
       }
 
       // 4. Fallback: Open ticket crew section ("צוות משימה") paired with pendingNameLookup / legacy placeholders
-      const crewByRole = extractOpenTicketCrewNamesByRole();
+      const crewByRole = (typeof extState !== 'undefined' && extState.open && !forceCrew) ? {} : extractOpenTicketCrewNamesByRole();
       const crewRoles = [
         { key: 'driver', role: 'נהג' },
         { key: 'disp', role: 'מפקד משלח' },
@@ -4172,7 +4178,7 @@
     robustClick(card);
     apTrace('final:openedFirstTicket');
     await waitForCondition(() => extractOpenTicketMeta().isTicketPage, 6000, 200);
-    try { learnNamesFromSmartBaseState(); } catch (_) {}
+    try { learnNamesFromSmartBaseState(true); } catch (_) {}
     return true;
   }
 
@@ -6641,11 +6647,12 @@
       sessRec('ac_pick', (inputEl.id || '?') + ' idx=' + idx);
       inputEl.value = chosen.displayValue !== undefined ? chosen.displayValue : chosen.value;
       if (sticky) { stickyDisplay = inputEl.value; stickyTyped = false; stickyBrowseAll = false; }
-      if (sticky && typeof getCommittedSnapshot === 'function') setTimeout(() => { stickySnapshot = getCommittedSnapshot(); }, 0);
+      
       hasCommittedValue = Boolean(clearOnTap && inputEl.value && inputEl.value.trim().length > 0);
       listEl.classList.remove('open');
       syncClearBtn();
       onSelect && onSelect(chosen);
+      if (sticky && typeof getCommittedSnapshot === 'function') stickySnapshot = getCommittedSnapshot();
       if (clearOnTap && hasCommittedValue) {
         lastCommittedDisplay = inputEl.value;
         if (typeof getCommittedSnapshot === 'function') {
@@ -7897,7 +7904,9 @@
       const name = shadow.getElementById('new-person-name').value.trim();
       const id = shadow.getElementById('new-person-id').value.replace(/\D/g, '').slice(0, 9);
       if (!name || id.length !== 9) { showToast('יש למלא שם ות"ז בת 9 ספרות'); return; }
-      appData.people.push({ name, id, role: 'צוות' });
+      const exIdx = appData.people.findIndex(p => p && String(p.id || '').replace(/\D/g, '') === id);
+      if (exIdx !== -1) { const pv = appData.people[exIdx]; const up = Object.assign({}, pv, { id, name }); delete up.needsName; appData.people[exIdx] = up; }
+      else appData.people.push({ name, id, role: 'צוות' });
       extState.dispPersonId = id;
       saveData();
       showToast('איש הצוות נשמר ✓');
@@ -8007,7 +8016,8 @@
           vis: isVisible(el),
           cls: maskIdsInDiagText(String(el.className || '')).slice(0, 60),
           lbl: maskIdsInDiagText(getAccessibleLabel(el)).slice(0, 50),
-          txt: maskIdsInDiagText(String(el.value || el.textContent || '').trim()).slice(0, 35)
+          valLen: String(el.value || '').length,
+          txt: el.tagName === 'BUTTON' ? maskIdsInDiagText(String(el.textContent || '').trim()).slice(0, 25) : ''
         }));
       const report = maskIdsInDiagText(JSON.stringify({ v: SCRIPT_VERSION, url: maskIdsInDiagText(location.href), step: detectCurrentPageStep(), els }, null, 2));
       await copyToClipboard(report, 'העתק דוח אבחון:');

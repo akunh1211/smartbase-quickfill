@@ -857,7 +857,8 @@ async function runTests() {
     crewRow.appendChild(new MockElement('A', { href: 'tel:0509998888' }, '📞'));
     ticketWrap.appendChild(crewRow);
     h.rootDoc.appendChild(ticketWrap);
-    h.api.learnNamesFromSmartBaseState();
+    h.api.learnNamesFromSmartBaseState(true);
+    
     assert.deepStrictEqual(plain(h.appData.people.find(p => p.id === '288888888')), { id: '288888888', name: 'אוריאל ששון', role: 'מפקד משלח' }, 'name from ticket crew section paired with the ID SmartBase could not resolve');
     console.log('PASS: Test 13 - unknown ID leaves no placeholder (crew hint kept for ticket page)');
   }
@@ -879,7 +880,7 @@ async function runTests() {
       w.appendChild(r);
     }
     h.rootDoc.appendChild(w);
-    h.api.learnNamesFromSmartBaseState();
+    h.api.learnNamesFromSmartBaseState(true);
     const got = h.appData.people.filter(p => p.id === '277777777');
     assert(got.length >= 1 && got.every(p => p.name === 'דן לוי'), 'shared ID saved with ticket name');
     console.log('PASS: Test 14 - shared ID across roles');
