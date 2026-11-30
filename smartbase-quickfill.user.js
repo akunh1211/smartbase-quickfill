@@ -5638,6 +5638,14 @@
     return btns.find(b => /^סיום\s+נסיעה$/.test(String(b.textContent || '').replace(/\s+/g, ' ').trim())) || null;
   }
 
+  // Entry point B: the ticket page itself has a 'סיום נסיעה' button (outside any dialog) that opens the end-km dialog.
+  function findPageFinishTripButton() {
+    if (findEndTripDialog()) return null;
+    const btns = Array.from(document.querySelectorAll('button, [role="button"]'))
+      .filter(b => !b.closest('#sb-qf-host') && !b.closest('[role="dialog"], .MuiDialog-root, .MuiModal-root') && !b.disabled && isVisible(b));
+    return btns.find(b => /^סיום\s+נסיעה$/.test(String(b.textContent || '').replace(/\s+/g, ' ').trim())) || null;
+  }
+
   function extractDialogValidationError(dlg) {
     if (!dlg) return '';
     const errNodes = Array.from(dlg.querySelectorAll(
@@ -5873,13 +5881,27 @@
       }
 
       let foundCand = null;
-      let yesBtn = await waitForCondition(() => {
+      let endDialog = null;
+      // Entry point B first when we are inside the ticket: press its own 'סיום נסיעה' button (retry), end-km dialog opens.
+      if (curView === 'ticket' && !findYesArrivedCandidate(targetInfo).btn) {
+        for (let att = 1; att <= 3 && !endDialog; att++) {
+          const fb = await waitForCondition(findPageFinishTripButton, att === 1 ? 2500 : 1000, 150);
+          if (!fb) break;
+          try { fb.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch (_) {}
+          await delay(120);
+          qcLog('click_page_finish', { attempt: att });
+          if (att === 1) safeReactClick(fb); else robustClick(fb);
+          endDialog = await waitForCondition(findEndTripDialog, dialogTimeoutMs, 140);
+        }
+      }
+
+      let yesBtn = endDialog ? null : await waitForCondition(() => {
         const c = findYesArrivedCandidate(targetInfo);
         if (c && c.btn) { foundCand = c; return c.btn; }
         return null;
       }, searchTimeoutMs, 150);
 
-      if (!yesBtn) {
+      if (!yesBtn && !endDialog) {
         const navigated = await navigateToOtherQuickCloseView(curView, targetInfo);
         qcLog('switch_view', { from: curView, to: getCurrentSmartBaseView(), ok: navigated ? 'yes' : 'no' });
         if (navigated) {
@@ -5891,7 +5913,7 @@
         }
       }
 
-      if (!yesBtn) {
+      if (!yesBtn && !endDialog) {
         const diag = findYesArrivedCandidate(targetInfo);
         const stopReason = diag.reason === 'ambiguous'
           ? '2+_candidates'
@@ -5908,24 +5930,27 @@
         return false;
       }
 
-      qcLog('arrival_btn', {
+      if (!endDialog) qcLog('arrival_btn', {
         found: 'yes',
         match: (foundCand && foundCand.matchMethod) || 'none',
         candidates: (foundCand && foundCand.candidatesCount) || 1
       });
 
-      try { yesBtn.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch (_) {}
+      if (!endDialog) { try { yesBtn.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch (_) {} }
       await delay(150);
 
-      const usedFiberClick = Boolean(getReactOnClick(yesBtn));
-      qcLog('click_arrival', { method: usedFiberClick ? 'fiber' : 'robustClick' });
+      const usedFiberClick = endDialog ? false : Boolean(getReactOnClick(yesBtn));
       const dlgStart1 = Date.now();
-      safeReactClick(yesBtn);
-
-      let endDialog = await waitForCondition(findEndTripDialog, dialogTimeoutMs, 140);
-      if (endDialog) {
+      if (!endDialog) {
+        qcLog('click_arrival', { method: usedFiberClick ? 'fiber' : 'robustClick' });
+        safeReactClick(yesBtn);
+        endDialog = await waitForCondition(findEndTripDialog, dialogTimeoutMs, 140);
+      }
+      if (endDialog && !yesBtn) {
+        qcLog('dialog', { appeared: 'yes', ms: 0, via: 'page_finish' });
+      } else if (endDialog) {
         qcLog('dialog', { appeared: 'yes', ms: Date.now() - dlgStart1 });
-      } else if (usedFiberClick && yesBtn.isConnected && !isButtonDisabled(yesBtn)) {
+      } else if (yesBtn && usedFiberClick && yesBtn.isConnected && !isButtonDisabled(yesBtn)) {
         qcLog('dialog', { appeared: 'no', ms: Date.now() - dlgStart1, retry: 'robustClick' });
         qcLog('click_arrival', { method: 'robustClick', retry: '1' });
         const dlgStart2 = Date.now();

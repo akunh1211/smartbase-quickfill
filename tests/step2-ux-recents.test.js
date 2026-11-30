@@ -1093,6 +1093,33 @@ async function runTests() {
       return { api: sandbox.exports, rootDoc, location, toasts, fiberClicks, robustClicks };
     };
 
+    // B1: inside the ticket there is no 'כן, הגעתי', only the page's own 'סיום נסיעה' button: quick close presses it, fills end km, confirms
+    {
+      const qc = createQcHarness({ active: true, ticketId: '556677', startOdo: 20000, gpsKm: 5 });
+      qc.location.hash = '#/task/556677';
+      const ticketDiv = new MockElement('DIV', {}, 'צוות משימה מס\' נסיעה 556677');
+      const pageFinish = new MockElement('BUTTON', {}, 'סיום נסיעה');
+      pageFinish.isConnected = true;
+      let clicks = 0;
+      pageFinish.addEventListener('click', () => {
+        clicks++;
+        if (clicks < 2) return; // first press ignored: must retry
+        const dlg = new MockElement('DIV', { role: 'dialog' });
+        dlg.appendChild(new MockElement('H2', {}, 'הנסיעה הסתיימה?'));
+        dlg.appendChild(new MockElement('INPUT', { type: 'text', 'aria-label': 'ק"מ בסיום' }));
+        const cBtn = new MockElement('BUTTON', {}, 'סיום נסיעה');
+        cBtn.isConnected = true;
+        cBtn.addEventListener('click', () => { dlg.style.display = 'none'; pageFinish.style.display = 'none'; });
+        dlg.appendChild(cBtn);
+        qc.rootDoc.appendChild(dlg);
+      });
+      ticketDiv.appendChild(pageFinish);
+      qc.rootDoc.appendChild(ticketDiv);
+      const ok = await qc.api.executeQuickCloseOnPage('20007', '', { searchTimeoutMs: 120, dialogTimeoutMs: 60, closeVerifyTimeoutMs: 80 });
+      assert.strictEqual(ok, true, 'B1: closes via the ticket page סיום נסיעה button with retry');
+      assert(clicks >= 2, 'B1: retried the page button');
+    }
+
     // A9: Hebrew geresh (U+05F3) in normHeb and "מס׳ נסיעה" regexes
     {
       const qc = createQcHarness();
