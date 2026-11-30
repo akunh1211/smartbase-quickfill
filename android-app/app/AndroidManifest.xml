@@ -42,5 +42,10 @@
             android:exported="false"
             android:foregroundServiceType="location|dataSync" />
 
+        <service
+            android:name=".SigAlertService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
     </application>
 </manifest>

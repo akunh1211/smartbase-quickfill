@@ -65,6 +65,10 @@ public class TripForegroundService extends Service implements LocationListener {
     private static final String DEFAULT_MISSIONS_API = "https://smartbase.digital.idf.il/workcard/api/mission/getMissionsByUser";
 
     private static volatile boolean active = false;
+
+    public static boolean isTripActive() {
+        return active;
+    }
     private static volatile long tripStartMs = 0L;
     private static volatile long lastMoveMs = 0L;
     private static volatile long snoozeUntilMs = 0L;

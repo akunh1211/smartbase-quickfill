@@ -50,6 +50,7 @@ public class MainActivity extends Activity {
     private static final String PREFS_NAME = "sb_quickfill_prefs";
     private static final String OTA_FILE_NAME = "quickfill_latest.js";
     private static final int REQ_TRIP_PERMS = 1001;
+    private static final int REQ_NOTIF_PERM = 1002;
 
     private FrameLayout root;
     private WebView webView;
@@ -189,6 +190,41 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void setSigAlert(String json) {
+            String apiUrl = "", body = "{}", myId = "", ignoreId = "", auth = "";
+            try {
+                JSONObject o = new JSONObject(json == null ? "{}" : json);
+                apiUrl = o.optString("apiUrl", "");
+                body = o.optString("requestBody", "{}");
+                myId = o.optString("myId", "").replaceAll("[^0-9]", "");
+                ignoreId = o.optString("ignoreTicketId", "");
+                auth = o.optString("authHeader", "");
+            } catch (Exception ignored) {
+            }
+            if (apiUrl != null && !apiUrl.isEmpty() && !apiUrl.startsWith("https://smartbase.digital.idf.il/")) apiUrl = "";
+            try {
+                CookieManager.getInstance().flush();
+            } catch (Exception ignored) {
+            }
+            SigAlertService.saveConfig(MainActivity.this, apiUrl, body, myId, ignoreId, auth, cachedUserAgent);
+            if (Build.VERSION.SDK_INT >= 33 &&
+                    checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                runOnUiThread(() -> requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIF_PERM));
+            }
+            if (SigAlertService.hasConfig(MainActivity.this)) startSigAlertService(true);
+        }
+
+        @JavascriptInterface
+        public String getSigAlertDiag() {
+            return SigAlertService.getDiag();
+        }
+
+        @JavascriptInterface
+        public void notifySignPending(String ticketUrl) {
+            TripForegroundService.showAllSignedNotification(MainActivity.this, "", "", ticketUrl);
+        }
+
+        @JavascriptInterface
         public void notifyAllSigned(String route, String plate, String ticketUrl) {
             TripForegroundService.showAllSignedNotification(MainActivity.this, route, plate, ticketUrl);
         }
@@ -271,6 +307,8 @@ public class MainActivity extends Activity {
         configureWebView();
         startOtaScriptSync();
         handleIncomingIntent(getIntent());
+        SigAlertService.renew(this);
+        if (SigAlertService.hasConfig(this)) startSigAlertService(true);
         webView.loadUrl(START_URL);
     }
 
@@ -279,6 +317,26 @@ public class MainActivity extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         handleIncomingIntent(intent);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        SigAlertService.renew(this);
+        if (SigAlertService.hasConfig(this)) startSigAlertService(true);
+    }
+
+    private void startSigAlertService(boolean on) {
+        try {
+            Intent i = new Intent(this, SigAlertService.class);
+            i.setAction(on ? SigAlertService.ACTION_ON : SigAlertService.ACTION_OFF);
+            if (on && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(i);
+            } else {
+                startService(i);
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     private void handleIncomingIntent(Intent intent) {

@@ -19,3 +19,13 @@ console.log('PASS: HUD placement and final press / open first ticket wiring');
   assert(fn.includes('^חתימה$') && fn.includes('חתימות') && fn.includes("closest('[role=\"dialog\"]"), 'exact first, tolerant fallback, never a dialog button');
   console.log('PASS: co-sign flow wiring (no km change)');
 }
+// Signature-waiting alert: always on, no toggle, native side owns the 10-minute window
+{
+  const j = fs.readFileSync(require('path').join(__dirname, '..', 'android-app/app/src/il/smartbase/quickfill/SigAlertService.java'), 'utf8');
+  const m = fs.readFileSync(require('path').join(__dirname, '..', 'android-app/app/src/il/smartbase/quickfill/MainActivity.java'), 'utf8');
+  assert(src.includes('syncSigAlertNative') && src.includes('setSigAlert') && src.includes('ignoreTicketId') && src.includes('sigAlertDomFallback'));
+  assert(!src.includes('qf-bell'), 'no toggle');
+  assert(j.includes('WINDOW_MS') && j.includes('isTripActive') && j.includes('isSigned') && j.includes('4012'), 'window, trip, pending detection, session expired');
+  assert(m.includes('SigAlertService.renew') && m.includes('setSigAlert') && m.includes('getSigAlertDiag'));
+  console.log('PASS: signature alert wiring');
+}

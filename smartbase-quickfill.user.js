@@ -6441,6 +6441,7 @@
   }
 
   function tickWatcherAndHud() {
+    sigAlertDomFallback();
     const meta = extractOpenTicketMeta();
     const listState = detectRequestsListTicketState();
     const nativeWatch = getNativeSignWatchState();
@@ -8158,7 +8159,7 @@
     shadow.getElementById('btn-copy-session-report').addEventListener('click', async () => {
       let vp = '';
       try { const vv = window.visualViewport; vp = (vv ? Math.round(vv.width) + 'x' + Math.round(vv.height) : window.innerWidth + 'x' + window.innerHeight); } catch (_) {}
-      const txt = buildSessionReport({ step: extState.step, tab: extState.tab, viewport: vp, otaVersion: String(window.__SMARTBASE_QUICKFILL_VERSION__ || SCRIPT_VERSION) });
+      const txt = buildSessionReport({ step: extState.step, tab: extState.tab, viewport: vp, nativeSigAlert: (function () { try { return sessSanitize(String(window.AndroidTrip && window.AndroidTrip.getSigAlertDiag ? window.AndroidTrip.getSigAlertDiag() : ''), 600); } catch (_) { return ''; } })(), otaVersion: String(window.__SMARTBASE_QUICKFILL_VERSION__ || SCRIPT_VERSION) });
       await copyToClipboard(txt, 'העתק דוח הפעלה:');
       showToast('דוח הפעלה הועתק ללוח ✓');
     });
@@ -8302,6 +8303,42 @@
     fab.style.display = isLoginScreen ? 'none' : 'inline-flex';
     learnNamesFromSmartBaseState();
     scrapeOpenTicketNamesAndOdometer();
+    try { syncSigAlertNative(); } catch (_) {}
+  }
+
+  // Signature-waiting alert: always on, no toggle. Native side watches for 10 minutes after each app use,
+  // and for the whole trip while a trip is active. Here we only hand it the captured request.
+  let lastSigAlertSig = '';
+  let lastSigAlertDomAt = 0;
+  function syncSigAlertNative() {
+    if (!window.AndroidTrip || typeof window.AndroidTrip.setSigAlert !== 'function') return;
+    const req = window.__SB_QF_MISSIONS_REQ__ || {};
+    const myId = String((appData && appData.myId) || '').replace(/\D/g, '');
+    if (!req.url || myId.length < 7) return;
+    const payload = {
+      apiUrl: String(req.url),
+      authHeader: String(req.authHeader || ''),
+      requestBody: typeof req.body === 'string' ? req.body : JSON.stringify(req.body || {}),
+      myId,
+      ignoreTicketId: String(window.__SB_QF_LAST_CREATED_TICKET_ID__ || '')
+    };
+    const sig = payload.apiUrl + '|' + payload.authHeader.length + '|' + payload.requestBody + '|' + myId + '|' + payload.ignoreTicketId;
+    if (sig === lastSigAlertSig) return;
+    lastSigAlertSig = sig;
+    window.AndroidTrip.setSigAlert(JSON.stringify(payload));
+    try { sessRec('sigalert', 'config sent to native'); } catch (_) {}
+  }
+  function sigAlertDomFallback() {
+    try {
+      if (Date.now() - lastSigAlertDomAt < 120000) return;
+      if (!/#\/home\/requests/.test(location.hash || '') && !/requests/.test(location.hash || '')) return;
+      if (!findCosignButton()) return;
+      lastSigAlertDomAt = Date.now();
+      try { navigator.vibrate && navigator.vibrate([300, 150, 300]); } catch (_) {}
+      try { playChime(); } catch (_) {}
+      try { showToast('כרטיס מחכה לחתימה שלך'); } catch (_) {}
+      try { sessRec('sigalert', 'DOM: pending signature button visible'); } catch (_) {}
+    } catch (_) {}
   }
 
   applyTheme();
