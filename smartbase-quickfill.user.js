@@ -4205,7 +4205,7 @@
     await waitForCondition(() => extractOpenTicketMeta().isTicketPage, 6000, 200);
     try { learnNamesFromSmartBaseState(true); } catch (_) {}
     try { scrapeOpenTicketNamesAndOdometer(); } catch (_) {}
-    try { if (!getNativeSignWatchState().active) startPendingSignWatcher(); } catch (_) {}
+    try { startPendingSignWatcher(); } catch (_) {}
     return true;
   }
 
@@ -4222,7 +4222,7 @@
       // tolerant variants: contains 'חתימה' (not status text like 'חתימות' / 'ממתין') or the verb 'חתום'
       const loose = btns.filter(b => {
         const t = norm(b);
-        if (!t || t.length > 25 || /חתימות|ממתין|עקוב|התראה|דיגיטלית/.test(t)) return false;
+        if (!t || t.length > 25 || /חתימות|ממתינ|מחכה|טרם|ללא|עקוב|התראה|דיגיטלית|שלב/.test(t)) return false;
         return /חתימה/.test(t) || /^חתום(\s|$)/.test(t);
       }).sort(byTop);
       pick = loose[0] || null;
@@ -5731,16 +5731,18 @@
   }
 
   // Entry point B: the ticket page itself has a 'סיום נסיעה' button (outside any dialog) that opens the end-km dialog.
-  function findPageFinishTripButton(targetInfo) {
+  function findPageFinishTripButton(targetInfo, opts) {
     if (findEndTripDialog()) return null;
+    const includeDisabled = Boolean(opts && opts.includeDisabled);
     const btns = Array.from(document.querySelectorAll('button, [role="button"]'))
-      .filter(b => !b.closest('#sb-qf-host') && !b.closest('[role="dialog"], .MuiDialog-root, .MuiModal-root') && !isButtonDisabled(b) && isVisible(b));
+      .filter(b => !b.closest('#sb-qf-host') && !b.closest('[role="dialog"], .MuiDialog-root, .MuiModal-root') && (includeDisabled || !isButtonDisabled(b)) && isVisible(b));
     const btn = btns.find(b => /^סיום\s+נסיעה$/.test(String(b.textContent || '').replace(/\s+/g, ' ').trim())) || null;
     if (!btn || !targetInfo) return btn;
     try {
       const want = String(targetInfo.ticketId || '').replace(/\D/g, '');
       const have = String(extractOpenTicketMeta().ticketId || '').replace(/\D/g, '');
       if (want && have && want !== have) return null;
+      if (targetInfo.strict && want && !have) return null;
     } catch (_) {}
     return btn;
   }
@@ -5881,7 +5883,7 @@
       // Never claim success if any arrival button (even disabled) is still visible
       const stillHasYes = collectYesArrivedCandidates(document, { includeDisabled: true }).length > 0;
       if (stillHasYes) return '';
-      if (findPageFinishTripButton()) return '';
+      if (findPageFinishTripButton(null, { includeDisabled: true })) return '';
       if (meta.isFinished) return 'ticket_finished';
       return !meta.isPending ? 'ticket_not_pending' : '';
     }
@@ -8335,7 +8337,7 @@
       myId,
       ignoreTicketId: String(window.__SB_QF_LAST_CREATED_TICKET_ID__ || '')
     };
-    const sig = payload.apiUrl + '|' + payload.authHeader.length + '|' + payload.requestBody + '|' + myId + '|' + payload.ignoreTicketId;
+    const sig = payload.apiUrl + '|' + payload.authHeader + '|' + payload.requestBody + '|' + myId + '|' + payload.ignoreTicketId;
     if (sig === lastSigAlertSig) return;
     lastSigAlertSig = sig;
     window.AndroidTrip.setSigAlert(JSON.stringify(payload));
@@ -8347,12 +8349,16 @@
     try {
       if (!window.AndroidTrip || typeof window.AndroidTrip.startSignWatch !== 'function') return;
       if (!/smartbase\.digital\.idf\.il/i.test(location.hostname)) return;
-      if (extState.open || cosignInProgress) return;
+      if (extState.open || cosignInProgress || isAutopilotRunning || quickCloseInProgress) return;
+      if (appData && appData.autoOpenTicketAfterSave === false) return;
+      if (getLiveTripState().active || getNativeSignWatchState().active) return;
       const li = detectRequestsListTicketState();
       if (!li.onList || li.hasYesArrived) return;
-      if (getNativeSignWatchState().active) return;
       const card = findFirstPendingTicketCard();
       if (!card) return;
+      const cardTxt = String(card.innerText || card.textContent || '');
+      if (/הסתיימה|הושלמה|נסגרה|סגורה|בוטלה|ק["״׳']?מ\s*(סופי|ב?סיום)/.test(cardTxt)) return;
+      const rtM = cardTxt.match(/מסלול הנסיעה\s*[-–:]\s*([^\n]+)/);
       const tid = extractCardTicketId(card, card) || li.ticketId || '';
       const key = tid || 'list';
       if (autoSignWatchKey === key) return;
@@ -8360,7 +8366,7 @@
       startPendingSignWatcher({
         ticketId: String(tid || window.__SB_QF_LAST_CREATED_TICKET_ID__ || ''),
         plate: '',
-        route: li.route || 'כרטיס עבודה',
+        route: rtM ? rtM[1].trim() : '',
         startOdo: 0,
         ticketUrl: tid ? `${location.origin}/#/task/${tid}` : `${location.origin}/#/home/requests`
       });

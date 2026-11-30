@@ -161,6 +161,7 @@ public class SigAlertService extends Service {
             return START_NOT_STICKY;
         }
         diag = "on";
+        recover();
         if (!running) {
             running = true;
             if (handler != null) {
@@ -177,6 +178,7 @@ public class SigAlertService extends Service {
         if (handler != null) handler.removeCallbacks(pollRunnable);
         cancel(NOTIF_ID_PENDING);
         cancel(NOTIF_ID_EXPIRED);
+        cancel(NOTIF_ID_FG);
         try {
             stopForeground(true);
         } catch (Exception ignored) {
@@ -280,7 +282,9 @@ public class SigAlertService extends Service {
         SharedPreferences sp = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         final String apiUrl = sp.getString("apiUrl", "");
         final String body = sp.getString("body", "{}");
-        final String myId = sp.getString("myId", "").replaceAll("[^0-9]", "");
+        String myIdRaw = sp.getString("myId", "").replaceAll("[^0-9]", "");
+        while (myIdRaw.length() >= 7 && myIdRaw.length() < 9) myIdRaw = "0" + myIdRaw;
+        final String myId = myIdRaw;
         final String ignoreId = sp.getString("ignoreId", "").replaceAll("[^0-9]", "");
         if (apiUrl == null || !apiUrl.startsWith(HOST)) {
             diag = "waiting: page has not shared the list request yet (open the tickets list once)";
@@ -320,6 +324,7 @@ public class SigAlertService extends Service {
                 int code = conn.getResponseCode();
                 if (code == 401 || code == 403) {
                     final int c = code;
+                    if (!running) return;
                     diag = "http " + c + " (session expired?)";
                     backoff();
                     if (handler != null) handler.post(this::onSessionExpired);
@@ -365,6 +370,7 @@ public class SigAlertService extends Service {
                         }
                     }
                 }
+                if (!running) return;
                 recover();
                 // An open ticket that includes me = a trip in progress: keep watching until it is closed.
                 if (withMe > 0) renew(SigAlertService.this);
@@ -384,6 +390,7 @@ public class SigAlertService extends Service {
     }
 
     private void onPendingResult(Set<String> pendingNow) {
+        if (!running) return;
         expiredShown = false;
         cancel(NOTIF_ID_EXPIRED);
         for (String id : pendingNow) {
@@ -417,6 +424,7 @@ public class SigAlertService extends Service {
     }
 
     private void onSessionExpired() {
+        if (!running) return;
         if (expiredShown) return;
         expiredShown = true;
         Notification.Builder b = builder(TripForegroundService.CHANNEL_ALERTS)

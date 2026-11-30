@@ -306,10 +306,10 @@ public class MainActivity extends Activity {
 
         configureWebView();
         startOtaScriptSync();
-        handleIncomingIntent(getIntent());
+        boolean loadedFromIntent = handleIncomingIntent(getIntent());
         SigAlertService.renew(this);
         if (SigAlertService.hasConfig(this)) startSigAlertService(true);
-        webView.loadUrl(START_URL);
+        if (!loadedFromIntent) webView.loadUrl(START_URL);
     }
 
     @Override
@@ -339,8 +339,8 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void handleIncomingIntent(Intent intent) {
-        if (intent == null) return;
+    private boolean handleIncomingIntent(Intent intent) {
+        if (intent == null) return false;
         String action = intent.getAction();
         if (TripForegroundService.ACTION_QUICK_CLOSE.equals(action)) {
             int estOdo = intent.getIntExtra("estimatedOdo", 0);
@@ -349,6 +349,7 @@ public class MainActivity extends Activity {
             pendingQuickCloseOdo = estOdo;
             pendingQuickCloseUrl = tUrl != null ? tUrl : "";
             dispatchPendingQuickClose();
+            return false;
         } else if (intent.hasExtra("ticketUrl")) {
             String tUrl = intent.getStringExtra("ticketUrl");
             if (tUrl != null && !tUrl.isEmpty() && webView != null) {
@@ -356,8 +357,10 @@ public class MainActivity extends Activity {
                 if (cur == null || !cur.equals(tUrl)) {
                     webView.loadUrl(tUrl);
                 }
+                return true;
             }
         }
+        return false;
     }
 
     private void dispatchPendingQuickClose() {
