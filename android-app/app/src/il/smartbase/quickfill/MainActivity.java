@@ -215,6 +215,11 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void notifyText(String title, String text) {
+            SigAlertService.postNote(MainActivity.this, 4013, title, text);
+        }
+
+        @JavascriptInterface
         public String getSigAlertDiag() {
             return SigAlertService.getDiag();
         }

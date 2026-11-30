@@ -69,6 +69,9 @@ public class TripForegroundService extends Service implements LocationListener {
     public static boolean isTripActive() {
         return active;
     }
+    public static String getActiveTicketId() {
+        return ticketId == null ? "" : ticketId;
+    }
     private static volatile long tripStartMs = 0L;
     private static volatile long lastMoveMs = 0L;
     private static volatile long snoozeUntilMs = 0L;

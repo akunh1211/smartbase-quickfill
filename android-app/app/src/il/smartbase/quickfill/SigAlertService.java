@@ -64,6 +64,7 @@ public class SigAlertService extends Service {
     private Handler handler;
     private PowerManager.WakeLock wakeLock;
     private volatile boolean pollInFlight = false;
+    private int closedReads = 0;
     private final Set<String> notifiedIds = new HashSet<>();
     private final Set<String> pendingLastPoll = new HashSet<>();
     private boolean expiredShown = false;
@@ -210,6 +211,29 @@ public class SigAlertService extends Service {
         i.setAction(ACTION_OFF);
         int f = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0);
         return PendingIntent.getService(this, 4510, i, f);
+    }
+
+    /** One-off high-priority text notification (e.g. "vehicle already in an open ticket"). */
+    public static void postNote(Context ctx, int id, String title, String text) {
+        try {
+            TripForegroundService.ensureNotificationChannels(ctx);
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+            Intent open = new Intent(ctx, MainActivity.class);
+            open.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_NEW_TASK);
+            int f = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0);
+            Notification.Builder b = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                    ? new Notification.Builder(ctx, TripForegroundService.CHANNEL_ALERTS) : new Notification.Builder(ctx);
+            b.setSmallIcon(android.R.drawable.ic_dialog_alert)
+                    .setContentTitle(title == null ? "" : title)
+                    .setContentText(text == null ? "" : text)
+                    .setStyle(new Notification.BigTextStyle().bigText(text == null ? "" : text))
+                    .setContentIntent(PendingIntent.getActivity(ctx, 4513, open, f))
+                    .setAutoCancel(true);
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) b.setPriority(Notification.PRIORITY_HIGH);
+            nm.notify(id, b.build());
+        } catch (Exception ignored) {
+        }
     }
 
     private PendingIntent openPi(String url, int req) {
@@ -369,6 +393,35 @@ public class SigAlertService extends Service {
                             }
                         }
                     }
+                }
+                // Trip in progress and the server says its ticket is closed / has an end time: stop tracking (2 reads in a row).
+                try {
+                    String tid = TripForegroundService.isTripActive() ? TripForegroundService.getActiveTicketId().replaceAll("[^0-9]", "") : "";
+                    boolean closedNow = false;
+                    if (!tid.isEmpty()) {
+                        for (int i = 0; i < arr.length(); i++) {
+                            JSONObject m = arr.optJSONObject(i);
+                            if (m == null || !tid.equals(String.valueOf(m.optLong("id", 0L)))) continue;
+                            int st2 = m.has("missionStatusId") ? m.optInt("missionStatusId", 0) : m.optInt("mission_status_id", 0);
+                            String e2 = m.isNull("endTime") ? "" : m.optString("endTime", "").trim();
+                            closedNow = (st2 == 4 || !e2.isEmpty());
+                            break;
+                        }
+                    }
+                    closedReads = closedNow ? closedReads + 1 : 0;
+                    if (closedReads >= 2) {
+                        closedReads = 0;
+                        if (handler != null) handler.post(() -> {
+                            try {
+                                Intent stop = new Intent(SigAlertService.this, TripForegroundService.class);
+                                stop.setAction(TripForegroundService.ACTION_STOP_TRIP);
+                                startService(stop);
+                                postNote(SigAlertService.this, 4014, "✅ הנסיעה נסגרה", "הכרטיס נסגר ב-SmartBase, מעקב הק\"מ והזמן הופסק");
+                            } catch (Exception ignored) {
+                            }
+                        });
+                    }
+                } catch (Exception ignored) {
                 }
                 if (!running) return;
                 recover();

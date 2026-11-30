@@ -512,6 +512,7 @@ async function runTests() {
 
     // Must have NO X-to-clear buttons in Step 2!
     assert.strictEqual(h.shadow.querySelectorAll('.ac-clear').length, 0, 'No .ac-clear X buttons in Step 2');
+    for (const k of ['origin','dest','stop']) assert.strictEqual(h.shadow.getElementById('ext-q-' + k + '-clr'), null);
     assert.strictEqual(h.shadow.getElementById('ext-veh-clr'), null);
     assert.strictEqual(h.shadow.getElementById('ext-drv-clr'), null);
     assert.strictEqual(h.shadow.getElementById('ext-cmd-clr'), null);
@@ -522,11 +523,12 @@ async function runTests() {
     const vehList = h.shadow.getElementById('ext-veh-list');
     assert.strictEqual(vehInput.value, '703134');
 
-    // Tapping the vehicle row clears '703134' and opens autocomplete with saved vehicles
+    // Tapping the vehicle row keeps '703134' (sticky, like crew rows) and opens autocomplete with saved vehicles
     vehInput.dispatchEvent({ type: 'pointerdown' });
     vehInput.focus();
-    assert.strictEqual(vehInput.value, '', 'Tapping vehicle row clears value');
-    assert.strictEqual(extState.selectedVehiclePlate, '', 'Tapping vehicle row clears selectedVehiclePlate');
+    vehInput.dispatchEvent({ type: 'click' });
+    assert.strictEqual(vehInput.value, '703134', 'Tapping vehicle row must NOT wipe the text');
+    assert.strictEqual(extState.selectedVehiclePlate, '703134', 'Tapping vehicle row keeps selectedVehiclePlate');
     assert.strictEqual(vehList.classList.contains('open'), true, 'Autocomplete list opens on tap');
     assert(vehList.innerHTML.includes('היילקס לבן (849201)'), 'Saved vehicle nickname shown in dropdown');
 
@@ -645,8 +647,8 @@ async function runTests() {
 
     // Case B: enter plate only ('662233') -> nickname field appears -> enter nickname -> click Next
     const vehInput2 = h.shadow.getElementById('ext-veh-search');
-    vehInput2.dispatchEvent({ type: 'click' }); // tap clears previous value
-    assert.strictEqual(vehInput2.value, '');
+    vehInput2.dispatchEvent({ type: 'click' }); // tap keeps the previous value (selects it, typing replaces)
+    assert(vehInput2.value.length > 0, 'tap does not wipe the vehicle text');
     vehInput2.value = '662233';
     vehInput2.dispatchEvent({ type: 'input' });
 

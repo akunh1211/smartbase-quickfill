@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SmartBase מילוי מהיר לכרטיס עבודה
 // @namespace    https://smartbase-quickfill.local/
-// @version      3.6.2
+// @version      3.6.3
 // @description  מילוי מהיר של כרטיסי עבודה ב-SmartBase: חיפוש והשלמה אוטומטית, אישור וחתימה יציבים בשלב 3, מעקב חתימות ברקע גם במסך נעול, GPS וסגירה מהירה.
 // @author       SmartBase QuickFill
 // @downloadURL  https://raw.githubusercontent.com/akunh1211/smartbase-quickfill/fixes/smartbase-quickfill.user.js
@@ -19,7 +19,7 @@
 (function () {
   'use strict';
 
-  const SCRIPT_VERSION = '3.6.2';
+  const SCRIPT_VERSION = '3.6.3';
 
   // SESSION-RECORDER-BEGIN
   // In-memory ring buffer of what happened in this session, for support. Never persisted.
@@ -2726,7 +2726,7 @@
           const res = predicateFn();
           if (res) { resolve(res); return; }
         } catch (_) {}
-        if (Date.now() - start >= timeoutMs) { resolve(null); return; }
+        if (window.__SB_QF_AP_ABORT__ || Date.now() - start >= timeoutMs) { resolve(null); return; }
         setTimeout(check, intervalMs);
       };
       check();
@@ -2971,26 +2971,85 @@
         --danger: #e11d48;
       }
 
-      .quickfill-fab {
+      /* One compact bubble docked on a screen edge (default left, ~35% height). Tap = vertical panel. */
+      .qf-dock {
         position: fixed;
-        top: 58px;
-        right: 10px;
+        left: 0;
+        top: 35vh;
         z-index: 2147483646;
-        background: linear-gradient(135deg, #0f172a 0%, #312e81 100%);
-        color: #ffffff;
-        border: 1.5px solid #818cf8;
-        border-radius: 9999px;
-        padding: 7px 13px;
-        font-size: 12px;
-        font-weight: 800;
-        box-shadow: 0 6px 18px rgba(15, 23, 42, 0.35);
-        cursor: pointer;
-        display: inline-flex;
-        align-items: center;
-        gap: 5px;
-        transition: transform 0.15s ease;
+        display: block;
+        width: 0;
+        height: 0;
+        pointer-events: none;
       }
-      .quickfill-fab:active { transform: scale(0.95); }
+      .qf-dock > * { pointer-events: auto; }
+      .quickfill-fab {
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 38px;
+        height: 44px;
+        padding: 0;
+        border: 1.5px solid rgba(129, 140, 248, 0.8);
+        border-left: none;
+        border-radius: 0 22px 22px 0;
+        background: rgba(30, 27, 75, 0.62);
+        color: #ffffff;
+        font-size: 18px;
+        line-height: 1;
+        box-shadow: 0 3px 10px rgba(15, 23, 42, 0.3);
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        touch-action: none;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+      .qf-dock.side-r .quickfill-fab {
+        left: auto;
+        right: 0;
+        border-left: 1.5px solid rgba(129, 140, 248, 0.8);
+        border-right: none;
+        border-radius: 22px 0 0 22px;
+      }
+      .qf-dock.has-actions .quickfill-fab::after {
+        content: '';
+        position: absolute;
+        top: 4px;
+        right: 5px;
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        background: #34d399;
+        border: 1px solid #0f172a;
+      }
+      .qf-dock.side-r .quickfill-fab::after { right: auto; left: 5px; }
+      .quickfill-fab:active { opacity: 0.9; }
+      .qf-panel {
+        display: none;
+        position: absolute;
+        top: 0;
+        left: 44px;
+        width: 210px;
+        max-width: calc(100vw - 60px);
+        flex-direction: column;
+        gap: 7px;
+        background: rgba(11, 16, 29, 0.95);
+        color: #f8fafc;
+        border: 1.5px solid #4c43c7;
+        border-radius: 16px;
+        padding: 9px;
+        box-shadow: 0 10px 26px rgba(2, 6, 23, 0.5);
+        backdrop-filter: blur(8px);
+      }
+      .qf-dock.side-r .qf-panel { left: auto; right: 44px; }
+      .qf-dock.open .qf-panel { display: flex; }
+      .qf-alert { display: none; flex-direction: column; gap: 6px; background: #7f1d1d; border: 1px solid #f87171; border-radius: 12px; padding: 8px 9px; font-size: 12px; font-weight: 800; line-height: 1.35; color: #fff; }
+      .qf-alert.show { display: flex; }
+      .qf-alert .hud-actions { display: flex; flex-direction: row; gap: 6px; }
+      .qf-dock.has-alert .quickfill-fab::after { content: ''; position: absolute; top: 4px; right: 5px; width: 10px; height: 10px; border-radius: 50%; background: #ef4444; border: 1px solid #fff; }
+      .qf-panel .hud-btn { width: 100%; text-align: center; white-space: normal; }
 
       .drawer-overlay {
         display: none;
@@ -3244,20 +3303,21 @@
       .toast {
         display: none;
         position: fixed;
-        top: 16px;
-        left: 50%;
-        transform: translateX(-50%);
+        top: 0;
+        left: 0;
+        right: 0;
         z-index: 2147483647;
-        background: #0f172a;
+        background: rgba(15, 23, 42, 0.92);
         color: #ffffff;
-        border: 1px solid #4f46e5;
-        font-size: 13px;
+        font-size: 12px;
         font-weight: 800;
-        padding: 10px 18px;
-        border-radius: 16px;
-        box-shadow: 0 12px 28px rgba(0,0,0,0.45);
-        max-width: 92vw;
+        line-height: 1.25;
+        padding: 3px 10px;
+        border-radius: 0 0 10px 10px;
+        max-height: 2.6em;
+        overflow: hidden;
         text-align: center;
+        pointer-events: none; /* a status strip must never block page buttons */
       }
       .toast.show { display: block; }
 
@@ -3301,27 +3361,13 @@
 
       .ticket-hud {
         display: none;
-        position: fixed;
-        top: 150px;
-        bottom: auto;
-        right: 10px;
-        left: 10px;
-        margin: 0 auto;
-        max-width: 460px;
-        pointer-events: none; /* never block the page buttons under it (e.g. the final sign/confirm button) */
-        z-index: 2147483645;
-        background: rgba(11, 16, 29, 0.94);
-        color: #f8fafc;
-        border: 1.5px solid #4c43c7;
-        border-radius: 18px;
-        padding: 9px 11px;
-        box-shadow: 0 12px 30px rgba(2, 6, 23, 0.48);
-        backdrop-filter: blur(8px);
         flex-direction: column;
         gap: 7px;
+        pointer-events: auto;
       }
       .ticket-hud.show { display: flex; }
       .ticket-hud button, .ticket-hud .hud-btn { pointer-events: auto; }
+      .ticket-hud .hud-actions { flex-direction: column; align-items: stretch; }
       .hud-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
       .hud-title { font-size: 12px; font-weight: 900; color: #f8fafc; }
       .hud-sub { font-size: 11px; font-weight: 700; color: #a5b4fc; }
@@ -3447,12 +3493,14 @@
       <button id="qf-sandbox-off" type="button" class="hud-btn danger">כבה</button>
     </div>
 
-    <button id="qf-fab" type="button" class="quickfill-fab">
-      <span>⚡</span>
-      <span>מילוי מהיר</span>
-    </button>
-
-    <div id="qf-ticket-hud" class="ticket-hud"></div>
+    <div id="qf-dock" class="qf-dock">
+      <button id="qf-fab" type="button" class="quickfill-fab" aria-label="מילוי מהיר">⚡</button>
+      <div id="qf-panel" class="qf-panel">
+        <div id="qf-assign-alert" class="qf-alert"></div>
+        <button id="qp-fill" type="button" class="hud-btn primary">⚡ מילוי מהיר</button>
+        <div id="qf-ticket-hud" class="ticket-hud"></div>
+      </div>
+    </div>
     <div id="qf-close-modal" class="qf-modal-overlay"></div>
 
     <div id="qf-toast" class="toast"></div>
@@ -3495,6 +3543,8 @@
   `;
 
   const fab = shadow.getElementById('qf-fab');
+  const dock = shadow.getElementById('qf-dock');
+  const dockPanel = shadow.getElementById('qf-panel');
   const drawer = shadow.getElementById('qf-drawer');
   const sheet = shadow.getElementById('qf-sheet');
   const closeBtn = shadow.getElementById('qf-close');
@@ -3981,7 +4031,7 @@
       } else {
         await triggerReactButtonByExactText(['בחירת נהג']);
         await delay(220);
-        const drvId = extState.driverPersonId === NEW_ID_VAL ? extState.driverCustomId : extState.driverPersonId;
+        const drvId = extState.driverPersonId === '__NEW__' ? extState.driverCustomId : extState.driverPersonId;
         if (drvId) {
           const res = await fillAndVerifyOfficialRole(1, drvId);
           if (extState.driverPersonId === NEW_ID_VAL && res.resolved) {
@@ -3999,7 +4049,7 @@
       } else {
         await triggerReactButtonByExactText(['בחירת מפקד משימה', 'בחירת מפקד']);
         await delay(220);
-        const cmdId = extState.cmdPersonId === NEW_ID_VAL ? extState.cmdCustomId : extState.cmdPersonId;
+        const cmdId = extState.cmdPersonId === '__NEW__' ? extState.cmdCustomId : extState.cmdPersonId;
         if (cmdId) {
           const res = await fillAndVerifyOfficialRole(3, cmdId);
           if (extState.cmdPersonId === NEW_ID_VAL && res.resolved) {
@@ -4011,7 +4061,7 @@
 
       // 4. Dispatcher / Meshaleah Commander (FACTOR_TYPE_IDS.MESHALEAH_COMMANDER = 2)
       //    Note: Privileged users (Keva/AAZ/Vehicle Officer) also get "אני מפקד משלח" / "בחירת מפקד משלח" toggle buttons!
-      const dispId = extState.dispPersonId === NEW_ID_VAL ? extState.dispCustomId : extState.dispPersonId;
+      const dispId = extState.dispPersonId === '__NEW__' ? extState.dispCustomId : extState.dispPersonId;
       const isDispMe = extState.dispChoice === 'me' || (extState.dispChoice !== 'person' && dispId && appData.myId && dispId === appData.myId);
       const hasSelfMeshaleahBtn = Array.from(document.querySelectorAll('button, [role="button"]'))
         .some(b => !b.closest('#sb-qf-host') && ((b.textContent || '').replace(/\s+/g, ' ').trim() === 'אני מפקד משלח' || (b.textContent || '').replace(/\s+/g, ' ').trim() === 'אני משלח'));
@@ -4098,7 +4148,7 @@
       const btn = findButtonByText(['בחירת נהג']);
       if (btn) robustClick(btn);
       await delay(260);
-      const drvId = extState.driverPersonId === NEW_ID_VAL ? extState.driverCustomId : extState.driverPersonId;
+      const drvId = extState.driverPersonId === '__NEW__' ? extState.driverCustomId : extState.driverPersonId;
       if (drvId) {
         const res = await fillAndVerifyOfficialRole(1, drvId);
         if (extState.driverPersonId === NEW_ID_VAL && res.resolved) {
@@ -4119,7 +4169,7 @@
       const btn = findButtonByText(['בחירת מפקד משימה', 'בחירת מפקד']);
       if (btn) robustClick(btn);
       await delay(260);
-      const cmdId = extState.cmdPersonId === NEW_ID_VAL ? extState.cmdCustomId : extState.cmdPersonId;
+      const cmdId = extState.cmdPersonId === '__NEW__' ? extState.cmdCustomId : extState.cmdPersonId;
       if (cmdId) {
         const res = await fillAndVerifyOfficialRole(3, cmdId);
         if (extState.cmdPersonId === NEW_ID_VAL && res.resolved) {
@@ -4143,7 +4193,7 @@
       const btn = findButtonByText(['בחירת מפקד משלח', 'בחירת משלח']);
       if (btn) robustClick(btn);
       await delay(200);
-      const dispId = extState.dispPersonId === NEW_ID_VAL ? extState.dispCustomId : extState.dispPersonId;
+      const dispId = extState.dispPersonId === '__NEW__' ? extState.dispCustomId : extState.dispPersonId;
       if (dispId) {
         const res = await fillAndVerifyOfficialRole(2, dispId);
         if (extState.dispPersonId === NEW_ID_VAL && res.resolved) {
@@ -6454,9 +6504,57 @@
     }
   }
 
+  // Warning only (never stops tracking): trip active but the ticket page shows no "כן, הגעתי", or the end-km dialog is open.
+  let tripHintTicks = 0, tripHintKey = '';
+  function checkTripEndHint(trip, meta) {
+    try {
+      if (!trip.active) { tripHintTicks = 0; return; }
+      const key = String(trip.startTimeMs || trip.startMs || 'x');
+      if (tripHintKey === key) return;                       // one hint per trip
+      const endDlg = hasVisibleText('ק"מ סיום');
+      const noYes = meta.isTicketPage && !meta.isFinished && !meta.hasYesArrived && !endDlg && !hasVisibleText('חתימה');
+      tripHintTicks = (endDlg || noYes) ? tripHintTicks + 1 : 0;
+      if (tripHintTicks < 6) return;                          // about 6 seconds in a row
+      tripHintKey = key;
+      tripHintTicks = 0;
+      const box = shadow.getElementById('qf-assign-alert');
+      if (!box) return;
+      box.innerHTML = '';
+      const m = document.createElement('div');
+      m.textContent = 'נראה שהנסיעה נגמרה. להפסיק את מעקב הק"מ והזמן?';
+      box.appendChild(m);
+      const row = document.createElement('div'); row.className = 'hud-actions';
+      const stop = document.createElement('button'); stop.type = 'button'; stop.className = 'hud-btn primary'; stop.textContent = 'הפסק מעקב';
+      stop.addEventListener('click', () => { stopLiveTripTracking(); hideAssignAlert(); showToast('מעקב הנסיעה הופסק'); });
+      const keep = document.createElement('button'); keep.type = 'button'; keep.className = 'hud-btn'; keep.textContent = 'המשך';
+      keep.addEventListener('click', hideAssignAlert);
+      row.appendChild(stop); row.appendChild(keep); box.appendChild(row);
+      box.classList.add('show'); dock.classList.add('has-alert'); setBubbleOpen(true);
+      try { if (window.AndroidTrip && window.AndroidTrip.notifyText) window.AndroidTrip.notifyText('🏁 נראה שהנסיעה נגמרה', 'לפתוח את SmartBase ולהפסיק מעקב אם סיימת'); } catch (_) {}
+    } catch (_) {}
+  }
+
+  // Auto-start guard: once per ticket id (a trip the user stopped is never restarted), never for finished/closed cards.
+  function autoTripFromListOk(li) {
+    try {
+      if (extState.open || cosignInProgress || isAutopilotRunning || quickCloseInProgress) return false;
+      const card = findFirstPendingTicketCard();
+      const cardTxt = card ? String(card.innerText || card.textContent || '') : '';
+      if (!card || /הסתיימה|הושלמה|נסגרה|סגורה|בוטלה|ק["״׳']?מ\s*(סופי|ב?סיום)/.test(cardTxt)) return false;
+      const key = String(li.ticketId || extractCardTicketId(card, card) || '');
+      if (!key) return false;                       // cannot identify the ticket: do not guess
+      const done = JSON.parse(localStorage.getItem('sbqf_autotrip_done') || '[]');
+      if (done.indexOf(key) >= 0) return false;
+      done.push(key);
+      localStorage.setItem('sbqf_autotrip_done', JSON.stringify(done.slice(-30)));
+      return true;
+    } catch (_) { return false; }
+  }
+
   function tickWatcherAndHud() {
     sigAlertDomFallback();
     autoStartSignWatchFromList();
+    try { dock.classList.toggle('has-actions', ticketHud.classList.contains('show')); } catch (_) {}
     const meta = extractOpenTicketMeta();
     const listState = detectRequestsListTicketState();
     const nativeWatch = getNativeSignWatchState();
@@ -6470,6 +6568,7 @@
       setSignWatchState({ active: false });
     }
 
+    checkTripEndHint(trip, meta);
     const yesArrivedOnPage = Boolean(findYesArrivedButton({ strict: false }));
 
     if ((meta.isTicketPage && !meta.isFinished && meta.hasYesArrived) || (watch.active && yesArrivedOnPage)) {
@@ -6477,6 +6576,10 @@
         const effMeta = meta.isTicketPage ? meta : { ...watch, ...listState };
         handleAllSignedDetected(effMeta);
       }
+    } else if (!trip.active && !watch.active && listState.onList && listState.hasYesArrived && autoTripFromListOk(listState)) {
+      // everyone already signed but no watch was running (app opened late / watch expired): start tracking anyway
+      handleAllSignedDetected({ ...listState, ticketUrl: listState.ticketId ? `${location.origin}/#/task/${listState.ticketId}` : location.href });
+      try { sessRec('sigalert', 'auto-started trip from list (all signed)'); } catch (_) {}
     } else if (meta.isTicketPage && meta.isFinished && watch.active) {
       if (nativeWatch.active && window.AndroidTrip && typeof window.AndroidTrip.stopSignWatch === 'function') {
         window.AndroidTrip.stopSignWatch();
@@ -6565,8 +6668,99 @@
     };
   }
 
+  // ---- SmartBase refuses a vehicle / crew member that is already in another open ticket ----
+  // Real wording (red text under the field on stage 2):
+  //   vehicle:   "הרכב נמצא כרגע במשימה ולכן לא ניתן לשבץ אותו"
+  //   driver:    "לא ניתן לשבץ הנהג במשימה אחרת"
+  //   commander: "לא ניתן לשבץ מפקד המשימה במשימה אחרת"
+  function detectAssignErrors() {
+    const found = [];
+    const seen = new Set();
+    const els = Array.from(document.querySelectorAll('p, span, div, small, li, [role="alert"]'));
+    for (const el of els) {
+      if (el.closest('#sb-qf-host') || el.children.length > 2 || !isVisible(el)) continue;
+      const txt = String(el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!txt || txt.length > 120) continue;
+      let kind = '';
+      if (/נמצא כרגע במשימה/.test(txt)) kind = 'vehicle';
+      else if (/לא ניתן לשבץ (את )?הנהג/.test(txt)) kind = 'driver';
+      else if (/לא ניתן לשבץ (את )?מפקד (ה)?משימה/.test(txt)) kind = 'cmd';
+      else if (/לא ניתן לשבץ|במשימה אחרת/.test(txt) && (el.matches('.Mui-error, [role="alert"], .MuiFormHelperText-root') || (el.className && /error/i.test(String(el.className))))) kind = 'other';
+      if (!kind || seen.has(kind + txt)) continue;
+      seen.add(kind + txt);
+      found.push({ kind, text: txt });
+    }
+    return found;
+  }
+
+  function describeAssignErrors(errs) {
+    const nameOf = (id) => {
+      const clean = String(id || '').replace(/\D/g, '');
+      const p = (appData.people || []).find(x => x && String(x.id || '').replace(/\D/g, '') === clean);
+      const nm = p && p.name && !isPlaceholderPersonName(p) ? p.name : '';
+      return (nm ? nm + ' ' : '') + (clean ? '(' + maskIdNumber(clean) + ')' : '');
+    };
+    const lines = [];
+    for (const e of errs) {
+      if (e.kind === 'vehicle') lines.push('הרכב ' + (function () { const pl = String(extState.selectedVehiclePlate || ''); const v = (appData.vehicles || []).find(x => x && String(x.plate || '') === pl); return v && v.name && v.name !== 'רכב' ? v.name + ' (' + pl + ')' : pl; })() + ' כבר נמצא במשימה פתוחה אצל מישהו אחר');
+      else if (e.kind === 'driver') lines.push('הנהג ' + nameOf(extState.driverChoice === 'person' ? (extState.driverPersonId === '__NEW__' ? extState.driverCustomId : extState.driverPersonId) : '') + ' כבר רשום במשימה אחרת');
+      else if (e.kind === 'cmd') lines.push('מפקד המשימה ' + nameOf(extState.cmdChoice === 'person' ? (extState.cmdPersonId === '__NEW__' ? extState.cmdCustomId : extState.cmdPersonId) : '') + ' כבר רשום במשימה אחרת');
+      else lines.push('SmartBase מסרב: ' + maskIdRunsInText(e.text).slice(0, 80));
+    }
+    return lines.map(s => s.replace(/\s+/g, ' ').trim());
+  }
+
+  function showAssignAlert(lines) {
+    const box = shadow.getElementById('qf-assign-alert');
+    if (!box) return;
+    box.innerHTML = '';
+    const head = document.createElement('div');
+    head.textContent = '🚫 לא ניתן לפתוח את הכרטיס';
+    box.appendChild(head);
+    lines.forEach(l => { const d = document.createElement('div'); d.textContent = '• ' + l; box.appendChild(d); });
+    const hint = document.createElement('div');
+    hint.textContent = 'צריך לסגור את הכרטיס/המשימה האחרת (או להחליף רכב/איש צוות) ואז ללחוץ "נסה שוב".';
+    box.appendChild(hint);
+    const row = document.createElement('div');
+    row.className = 'hud-actions';
+    const retry = document.createElement('button');
+    retry.type = 'button'; retry.className = 'hud-btn primary'; retry.textContent = 'נסה שוב';
+    retry.addEventListener('click', () => { hideAssignAlert(); setBubbleOpen(false); setTimeout(() => { runFullAutopilot(); }, 200); });
+    const close = document.createElement('button');
+    close.type = 'button'; close.className = 'hud-btn'; close.textContent = 'סגור';
+    close.addEventListener('click', hideAssignAlert);
+    row.appendChild(retry); row.appendChild(close);
+    box.appendChild(row);
+    box.classList.add('show');
+    dock.classList.add('has-alert');
+    setBubbleOpen(true);
+  }
+  function hideAssignAlert() {
+    const box = shadow.getElementById('qf-assign-alert');
+    if (box) { box.classList.remove('show'); box.innerHTML = ''; }
+    dock.classList.remove('has-alert');
+  }
+
+  async function handleAssignErrors(errs) {
+    const lines = describeAssignErrors(errs);
+    try { sessRec('assign-error', errs.map(e => e.kind + ':' + maskIdRunsInText(e.text)).join(' | ').slice(0, 300)); } catch (_) {}
+    apTrace('assignError:' + errs.map(e => e.kind).join(','));
+    showToast('🚫 ' + lines[0]);
+    try {
+      if (window.AndroidTrip && typeof window.AndroidTrip.notifyText === 'function') {
+        window.AndroidTrip.notifyText('🚫 לא ניתן לפתוח כרטיס', lines.join(' • '));
+      }
+    } catch (_) {}
+    showAssignAlert(lines);
+    // back to the tickets list so he can see which open ticket blocks it; nothing is retried automatically
+    await delay(900);
+    try { window.location.hash = '#/home/requests'; } catch (_) {}
+  }
+
   async function runFullAutopilot() {
     if (isAutopilotRunning) return;
+    window.__SB_QF_AP_ABORT__ = false;
+    hideAssignAlert();
     window.__SB_QF_FINAL_OPEN_TS__ = 0;
 
     const cleanOrigin = extState.quickOrigin.trim();
@@ -6614,6 +6808,18 @@
     isAutopilotRunning = true;
     window.__SB_QF_AUTOPILOT_TRACE__ = [];
     closeDrawer();
+    let assignHits = 0;
+    const assignWatch = setInterval(() => {
+      try {
+        if (window.__SB_QF_AP_ABORT__ || detectCurrentPageStep() !== 2) { assignHits = 0; return; }
+        const errs = detectAssignErrors();
+        assignHits = errs.length ? assignHits + 1 : 0;
+        if (assignHits >= 2) {            // same error on two reads in a row: real, not a flicker
+          window.__SB_QF_AP_ABORT__ = true;
+          handleAssignErrors(errs);
+        }
+      } catch (_) {}
+    }, 450);
 
     try {
       let pageStep = detectCurrentPageStep();
@@ -6646,9 +6852,11 @@
         showToast('⚡ ממלא שלב 2/3 (רכב, צוות ומשלח)...');
         const ok2 = await executeStep2OnPage();
         apTrace('ok2=' + Boolean(ok2));
+        if (window.__SB_QF_AP_ABORT__) return;
         if (!ok2 && !(await waitForCondition(() => {
           return detectCurrentPageStep() === 3 || hasVisibleText('שמרנו את המשימה שלך');
         }, 6000, 200))) {
+          if (window.__SB_QF_AP_ABORT__) return;
           apTrace('abort:step2');
           showToast('שלב 2 מולא — בדוק את השדות ולחץ המשך');
           return;
@@ -6667,11 +6875,13 @@
       apTrace('catch:' + String((err && err.message) || err).slice(0, 60));
       showToast('שגיאה במילוי: ' + String((err && err.message) || err).slice(0, 80));
     } finally {
+      clearInterval(assignWatch);
+      window.__SB_QF_AP_ABORT__ = false;
       isAutopilotRunning = false;
     }
   }
 
-  function wireAutocomplete({ inputEl, listEl, clearEl, rowEl, clearOnTap = false, sticky = false, getItems, onSelect, onInputRaw, getCommittedSnapshot, onRestore, isCommitted, maxItems = 15 }) {
+  function wireAutocomplete({ inputEl, listEl, clearEl, rowEl, clearOnTap = false, sticky = false, typedOk = null, getItems, onSelect, onInputRaw, getCommittedSnapshot, onRestore, isCommitted, maxItems = 15 }) {
     if (!inputEl || !listEl) return;
     let visibleItems = [];
     let hasCommittedValue = Boolean(clearOnTap && inputEl.value && inputEl.value.trim().length > 0);
@@ -6686,6 +6896,7 @@
     let stickyTyped = false;
     let stickySnapshot = (sticky && typeof getCommittedSnapshot === 'function') ? getCommittedSnapshot() : null;
     const isPure9 = v => { const t = String(v || '').trim(); return /^[\d\s-]{9,13}$/.test(t) && t.replace(/\D/g, '').length === 9; };
+    const isTypedOk = typeof typedOk === 'function' ? typedOk : isPure9;
 
     const syncClearBtn = () => {
       if (clearEl) clearEl.classList.toggle('show', Boolean(inputEl.value && inputEl.value.length > 0));
@@ -6829,14 +7040,14 @@
         stickyTyped = true;
         stickyBrowseAll = false;
         syncClearBtn();
-        if (isPure9(inputEl.value) && onInputRaw) onInputRaw(inputEl.value);
+        if (isTypedOk(inputEl.value) && onInputRaw) onInputRaw(inputEl.value);
         renderList(true);
       });
       inputEl.addEventListener('blur', () => {
         if (stickyTyped) {
-          const typedIdCommitted = isPure9(inputEl.value) && (typeof isCommitted === 'function' ? Boolean(isCommitted()) : true);
+          const typedIdCommitted = isTypedOk(inputEl.value) && (typeof isCommitted === 'function' ? Boolean(isCommitted()) : true);
           if (typedIdCommitted) {
-            inputEl.value = String(inputEl.value).replace(/\D/g, '');
+            if (isTypedOk === isPure9) inputEl.value = String(inputEl.value).replace(/\D/g, '');
             stickyDisplay = inputEl.value;
             if (typeof getCommittedSnapshot === 'function') stickySnapshot = getCommittedSnapshot();
           } else {
@@ -6976,7 +7187,6 @@
             <div class="ac-wrap">
               <div class="ac-input-wrap">
                 <input id="ext-q-origin" class="input ac-input" type="text" autocomplete="off" value="${escapeHtml(extState.quickOrigin)}" placeholder="למשל: בית הלל / כר..." />
-                <button id="ext-q-origin-clr" type="button" class="ac-clear" title="נקה">✕</button>
               </div>
               <div id="ext-q-origin-list" class="ac-list"></div>
             </div>
@@ -6986,7 +7196,6 @@
             <div class="ac-wrap">
               <div class="ac-input-wrap">
                 <input id="ext-q-dest" class="input ac-input" type="text" autocomplete="off" value="${escapeHtml(extState.quickDest)}" placeholder="למשל: כרמיאל / צ..." />
-                <button id="ext-q-dest-clr" type="button" class="ac-clear" title="נקה">✕</button>
               </div>
               <div id="ext-q-dest-list" class="ac-list"></div>
             </div>
@@ -6998,7 +7207,6 @@
           <div class="ac-wrap">
             <div class="ac-input-wrap">
               <input id="ext-q-stop" class="input stop-edit ac-input" type="text" autocomplete="off" value="${escapeHtml(extState.quickStop)}" placeholder="למשל: חצור / מרחב צפון" />
-              <button id="ext-q-stop-clr" type="button" class="ac-clear" title="נקה">✕</button>
             </div>
             <div id="ext-q-stop-list" class="ac-list"></div>
           </div>
@@ -7055,7 +7263,8 @@
     wireAutocomplete({
       inputEl: shadow.getElementById('ext-q-origin'),
       listEl: shadow.getElementById('ext-q-origin-list'),
-      clearEl: shadow.getElementById('ext-q-origin-clr'),
+      sticky: true,
+      typedOk: v => String(v || '').trim().length > 0,
       getItems: () => getAllPlaceCandidates(),
       onInputRaw: v => { extState.quickOrigin = v; },
       onSelect: item => { extState.quickOrigin = item ? item.value : ''; }
@@ -7063,7 +7272,8 @@
     wireAutocomplete({
       inputEl: shadow.getElementById('ext-q-dest'),
       listEl: shadow.getElementById('ext-q-dest-list'),
-      clearEl: shadow.getElementById('ext-q-dest-clr'),
+      sticky: true,
+      typedOk: v => String(v || '').trim().length > 0,
       getItems: () => getAllPlaceCandidates(),
       onInputRaw: v => { extState.quickDest = v; },
       onSelect: item => { extState.quickDest = item ? item.value : ''; }
@@ -7071,7 +7281,8 @@
     wireAutocomplete({
       inputEl: shadow.getElementById('ext-q-stop'),
       listEl: shadow.getElementById('ext-q-stop-list'),
-      clearEl: shadow.getElementById('ext-q-stop-clr'),
+      sticky: true,
+      typedOk: () => true, // the stop is optional: erasing it on purpose is allowed (no X button any more)
       getItems: () => getAllPlaceCandidates(),
       onInputRaw: v => { extState.quickStop = v; },
       onSelect: item => { extState.quickStop = item ? item.value : ''; }
@@ -7364,6 +7575,8 @@
       listEl: shadow.getElementById('ext-veh-list'),
       rowEl: shadow.getElementById('ext-veh-row'),
       clearOnTap: true,
+      sticky: true,
+      typedOk: v => parseVehicleInput(v).plate.length >= 4,
       getItems: buildVehicleItems,
       getCommittedSnapshot: () => ({
         plate: extState.selectedVehiclePlate || '',
@@ -8315,7 +8528,8 @@
       url.includes('login') ||
       url.includes('auth') ||
       (txt.includes('מספר תעודת הזהות שלי') && txt.includes('התחברות') && !txt.includes('מילוי כרטיס עבודה'));
-    fab.style.display = isLoginScreen ? 'none' : 'inline-flex';
+    dock.style.display = isLoginScreen ? 'none' : 'block';
+    try { clampBubble(); } catch (_) {}
     learnNamesFromSmartBaseState();
     scrapeOpenTicketNamesAndOdometer();
     try { syncSigAlertNative(); } catch (_) {}
@@ -8394,7 +8608,89 @@
   setInterval(syncFabVisibility, 1200);
   setInterval(tickWatcherAndHud, 1000);
 
-  fab.addEventListener('click', () => openDrawer(true));
+  // ---- Docked bubble: drag, snap to edge, remember position, expand/collapse ----
+  const BUBBLE_KEY = 'sbqf_bubble_v1';
+  const bubbleState = (function () {
+    let s = { side: 'l', y: 0.35 };
+    try {
+      const p = JSON.parse(localStorage.getItem(BUBBLE_KEY) || 'null');
+      if (p && (p.side === 'l' || p.side === 'r') && typeof p.y === 'number') s = { side: p.side, y: p.y };
+    } catch (_) {}
+    return s;
+  })();
+  function bubbleViewportH() {
+    const vv = window.visualViewport;
+    return Math.max(200, Math.min(window.innerHeight || 600, vv && vv.height ? vv.height : 9999));
+  }
+  function clampBubble() {
+    const h = bubbleViewportH();
+    const minTop = 64;                       // below the status bar / header
+    const maxTop = Math.max(minTop, h - 150); // above the bottom navigation and the 'new action' button
+    let top = Math.round(bubbleState.y * (window.innerHeight || h));
+    top = Math.min(maxTop, Math.max(minTop, top));
+    dock.style.top = top + 'px';
+    dock.classList.toggle('side-r', bubbleState.side === 'r');
+    if (dock.classList.contains('open')) {
+      // keep the expanded panel fully on screen (never under the keyboard or the bottom bar)
+      const ph = dockPanel.offsetHeight || 0;
+      const over = top + ph - (h - 80);
+      dockPanel.style.top = over > 0 ? Math.max(-(top - 64), -over) + 'px' : '0px';
+    }
+  }
+  function setBubbleOpen(open) {
+    dock.classList.toggle('open', Boolean(open));
+    dockPanel.style.top = '0px';
+    clampBubble();
+    try { sessRec('bubble', open ? 'open' : 'closed'); } catch (_) {}
+  }
+  function saveBubble() {
+    try { localStorage.setItem(BUBBLE_KEY, JSON.stringify(bubbleState)); } catch (_) {}
+  }
+  (function initBubbleDrag() {
+    let startX = 0, startY = 0, startTop = 0, dragging = false, down = false, pid = null;
+    fab.addEventListener('pointerdown', e => {
+      down = true; dragging = false; pid = e.pointerId;
+      startX = e.clientX; startY = e.clientY; startTop = parseFloat(dock.style.top) || 0;
+      try { fab.setPointerCapture(e.pointerId); } catch (_) {}
+    });
+    fab.addEventListener('pointermove', e => {
+      if (!down) return;
+      const dx = e.clientX - startX, dy = e.clientY - startY;
+      if (!dragging && Math.hypot(dx, dy) > 8) { dragging = true; dock.classList.remove('open'); }
+      if (!dragging) return;
+      bubbleState.y = (startTop + dy) / (window.innerHeight || 1);
+      bubbleState.side = e.clientX > (window.innerWidth || 360) / 2 ? 'r' : 'l';
+      clampBubble();
+    });
+    const end = e => {
+      if (!down) return;
+      down = false;
+      try { fab.releasePointerCapture(pid); } catch (_) {}
+      if (dragging) { saveBubble(); dragging = false; fab.__justDragged = Date.now(); }
+    };
+    fab.addEventListener('pointerup', end);
+    fab.addEventListener('pointercancel', end);
+  })();
+  fab.addEventListener('click', () => {
+    if (fab.__justDragged && Date.now() - fab.__justDragged < 400) return;
+    setBubbleOpen(!dock.classList.contains('open'));
+  });
+  dockPanel.querySelector('#qp-fill').addEventListener('click', () => { setBubbleOpen(false); openDrawer(true); });
+  // tap outside (on the page) collapses the panel; the page still gets its tap
+  window.addEventListener('pointerdown', e => {
+    if (!dock.classList.contains('open')) return;
+    let inside = false;
+    try { inside = e.composedPath().some(n => n === host || n === dock); } catch (_) {}
+    if (!inside) setBubbleOpen(false);
+  }, true);
+  // pressing an action in the panel collapses it so the page is free again
+  dockPanel.addEventListener('click', e => {
+    const b = e.target && e.target.closest ? e.target.closest('.hud-btn') : null;
+    if (b && b.id !== 'qp-fill') setTimeout(() => setBubbleOpen(false), 150);
+  });
+  window.addEventListener('resize', () => { try { clampBubble(); } catch (_) {} });
+  if (window.visualViewport) window.visualViewport.addEventListener('resize', () => { try { clampBubble(); } catch (_) {} });
+  clampBubble();
   closeBtn.addEventListener('click', closeDrawer);
   drawer.addEventListener('click', e => { if (e.target === drawer) closeDrawer(); });
   calibCancel.addEventListener('click', () => { stopCalibration(); openDrawer(false); });

@@ -61,7 +61,7 @@ R.sessRec('toast', 'שם נשמר ל-206980617: ישראל ישראלי');
 R.sessRec('trace', 'step2:idNotResolved:role=cmd:id=206980617 phone=+972-50-123-4567 / 050-123-4567');
 for (let i = 0; i < 1000; i++) R.sessRec('spam', 'x' + i);
 
-const report = R.buildSessionReport({ step: 2, tab: 'fill', viewport: '360x640', otaVersion: '3.6.2' });
+const report = R.buildSessionReport({ step: 2, tab: 'fill', viewport: '360x640', otaVersion: '3.6.3' });
 assert(report.includes('SmartBase session report'), 'header present');
 assert(report.includes('9.9.9'), 'version in header');
 assert(R.sessionRec.length <= 400, 'ring buffer capped');
@@ -84,7 +84,7 @@ doc2.fire('change', { target: el('input', { type: 'password', name: 'pw', value:
 win2.fire('hashchange', {});
 Fresh.sessRec('toast', 'שם נשמר ל-206980617: ישראל ישראלי');
 Fresh.sessRec('trace', 'step2:idNotResolved:role=cmd:id=206980617 phone=+972-50-123-4567 / 050-123-4567');
-const rep2 = Fresh.buildSessionReport({ otaVersion: '3.6.2' });
+const rep2 = Fresh.buildSessionReport({ otaVersion: '3.6.3' });
 assert(!/206980617/.test(rep2), 'no full ID in report');
 assert(!/0501234567|050-123-4567|\+972-50-123-4567/.test(rep2), 'no phone in report');
 assert(!/ישראלי|ישראל ישראלי/.test(rep2), 'no name after colon in toast');
