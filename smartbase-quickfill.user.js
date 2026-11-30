@@ -1,11 +1,11 @@
 // ==UserScript==
 // @name         SmartBase מילוי מהיר לכרטיס עבודה
 // @namespace    https://smartbase-quickfill.local/
-// @version      3.5.0
+// @version      3.6.0
 // @description  מילוי מהיר של כרטיסי עבודה ב-SmartBase: חיפוש והשלמה אוטומטית, אישור וחתימה יציבים בשלב 3, מעקב חתימות ברקע גם במסך נעול, GPS וסגירה מהירה.
 // @author       SmartBase QuickFill
-// @downloadURL  https://raw.githubusercontent.com/akunh1211/smartbase-quickfill/main/smartbase-quickfill.user.js
-// @updateURL    https://raw.githubusercontent.com/akunh1211/smartbase-quickfill/main/smartbase-quickfill.user.js
+// @downloadURL  https://raw.githubusercontent.com/akunh1211/smartbase-quickfill/fixes/smartbase-quickfill.user.js
+// @updateURL    https://raw.githubusercontent.com/akunh1211/smartbase-quickfill/fixes/smartbase-quickfill.user.js
 // @match        https://smartbase.digital.idf.il/*
 // @match        *://*.smartbase.digital.idf.il/*
 // @match        *://*/*smartbase*
@@ -19,7 +19,7 @@
 (function () {
   'use strict';
 
-  const SCRIPT_VERSION = '3.5.0';
+  const SCRIPT_VERSION = '3.6.0';
 
   // Hide legacy built-in demo FAB if running on smartbase.html / simulator.html
   function hideLegacyDemoFab() {

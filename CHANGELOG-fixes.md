@@ -24,3 +24,5 @@
 - **מה שונה**: ב-[smartbase-quickfill.user.js](file:///content/repo/smartbase-quickfill.user.js) הוגבלו `recentVehicles` ו-`recentPurposes` ל-3 אחרונים (`MAX_RECENTS = 3`) תוך שימור `appData.vehicles`, נוסף פיענוח `מספר + כינוי` (`parseVehicleInput`, `ensureVehicleSaved`), מצב זמני ב-`extState` וחילוץ צוות מדף כרטיס העבודה הראשון.
 - **בדיקות**: `node tests/step2-ux-recents.test.js` — 5/5 עברו.
 - **סיכונים**: חילוץ הצוות תלוי במבנה ה-DOM של דף כרטיס העבודה הראשון.
+
+NOTE: when merging fixes into main, change @updateURL/@downloadURL back to the main raw URL

@@ -31,11 +31,12 @@ if ($NormalizedScript -notmatch '(?m)^//\s*@version\s+([0-9]+\.[0-9]+\.[0-9]+)\s
 }
 $Version = $Matches[1]
 
-if ($NormalizedScript -match "const\s+SCRIPT_VERSION\s*=\s*'([^']+)'") {
-  $ConstVersion = $Matches[1]
-  if ($ConstVersion -ne $Version) {
-    throw "Version mismatch: @version is '$Version' but SCRIPT_VERSION is '$ConstVersion'. Update both before publishing."
-  }
+if ($NormalizedScript -notmatch "const\s+SCRIPT_VERSION\s*=\s*'([^']+)'") {
+  throw "Could not find 'const SCRIPT_VERSION = ''x.y.z''' in $SourceScript"
+}
+$ConstVersion = $Matches[1]
+if ($ConstVersion -ne $Version) {
+  throw "Version mismatch: @version is '$Version' but SCRIPT_VERSION is '$ConstVersion'. Update both before publishing."
 }
 
 if ($NormalizedScript -notmatch "__SMARTBASE_QUICKFILL_LOADED__") {
@@ -86,6 +87,21 @@ try {
   $OtaDir = Join-Path $WorktreeDir "ota"
   New-Item -ItemType Directory -Force -Path $OtaDir | Out-Null
 
+  # Refuse to publish when the new version is not strictly greater than the existing release latest.json version
+  $OtaManifestPath = Join-Path $OtaDir "latest.json"
+  if (Test-Path $OtaManifestPath) {
+    $ExistingManifestText = [System.IO.File]::ReadAllText($OtaManifestPath, [System.Text.Encoding]::UTF8)
+    $ExistingManifest = $ExistingManifestText | ConvertFrom-Json
+    if ($ExistingManifest -and $ExistingManifest.version) {
+      $ExistingVersionStr = [string]$ExistingManifest.version
+      if ($ExistingVersionStr -match '^[0-9]+\.[0-9]+(\.[0-9]+)?$') {
+        if (([version]$Version) -le ([version]$ExistingVersionStr)) {
+          throw "Refusing to publish: new version '$Version' must be strictly greater than existing release version '$ExistingVersionStr' in ota/latest.json."
+        }
+      }
+    }
+  }
+
   # (b) Copy script to ota/quickfill.js (UTF-8 without BOM, LF)
   $OtaScriptPath = Join-Path $OtaDir "quickfill.js"
   $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
@@ -101,7 +117,6 @@ try {
     minAppVersionCode = $MinAppVersionCode
   }
   $ManifestJson = (($ManifestObj | ConvertTo-Json -Depth 2) -replace "`r`n", "`n") + "`n"
-  $OtaManifestPath = Join-Path $OtaDir "latest.json"
   [System.IO.File]::WriteAllText($OtaManifestPath, $ManifestJson, $Utf8NoBom)
 
   # (d) Commit only ota/quickfill.js and ota/latest.json to the release branch and push

@@ -636,6 +636,9 @@ public class MainActivity extends Activity {
         if (scriptBytes == null || scriptBytes.length == 0 || manifest == null || currentVer == null) {
             return false;
         }
+        if (compareVersions(manifest.version, currentVer) <= 0) {
+            return false;
+        }
         try {
             String actualSha = sha256Hex(scriptBytes);
             if (!MessageDigest.isEqual(
@@ -651,7 +654,10 @@ public class MainActivity extends Activity {
             if (compareVersions(remoteVer, new int[]{0, 0, 0}) <= 0) {
                 return false;
             }
-            return compareVersions(remoteVer, currentVer) >= 0;
+            if (compareVersions(remoteVer, manifest.version) != 0) {
+                return false;
+            }
+            return compareVersions(remoteVer, currentVer) > 0;
         } catch (Exception ignored) {
             return false;
         }
