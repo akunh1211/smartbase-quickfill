@@ -441,6 +441,7 @@ function createHarness(initialStorageObj = null) {
       scrapeOpenTicketNamesAndOdometer,
       renderStep1,
       renderStep2,
+      buildSessionReport,
       render: () => { render(); }
     };
   `;
@@ -1500,7 +1501,87 @@ async function runTests() {
     console.log('PASS: Test 8 - Diagnostic logs (Quick Close & People Auto-Save, masking, 150 cap, UI buttons)');
   }
 
-  console.log('\nAll 8 Step 2 / Quick Close / Diagnostic Log tests passed.');
+
+  // ===== Test 9: simulated real touch / click sequences on the crew dropdown and step navigation (fake data) =====
+  {
+    const h = createHarness({
+      people: [
+        { id: '111111111', name: 'יואב כהן', role: 'נהג' },
+        { id: '222222222', name: 'דן לוי', role: 'מפקד משימה' },
+        { id: '333333333', name: 'שי חייאב', role: 'מפקד משלח' },
+        { id: '555555555', name: 'ממתין לשם', role: 'נהג' }
+      ]
+    });
+    const { extState } = h.api;
+    extState.step = 2; extState.driverChoice = 'person'; extState.driverPersonId = '111111111';
+    extState.cmdChoice = 'person'; extState.cmdPersonId = '222222222';
+    extState.dispChoice = 'person'; extState.dispPersonId = '333333333';
+    h.api.renderStep2();
+    const inp = () => h.shadow.getElementById('ext-cmd-search');
+    const list = () => h.shadow.getElementById('ext-cmd-list');
+    const back = () => h.shadow.getElementById('ext-back-step1');
+    const ev = (el, type, extra) => el.dispatchEvent(Object.assign({ type, target: el, preventDefault() {}, stopPropagation() {} }, extra || {}));
+
+    // T9.1 finger lands on the input: pointerdown, focus (keyboard opens), pointerup, click -> pick kept, browse list open
+    ev(inp(), 'pointerdown'); inp().focus(); ev(inp(), 'pointerup'); ev(inp(), 'click');
+    assert.strictEqual(extState.cmdPersonId, '222222222', 'T9.1 full tap sequence keeps the pick');
+    assert.strictEqual(list().classList.contains('open'), true, 'T9.1 list opens');
+    const names = list().innerHTML;
+    assert(!names.includes('ממתין לשם'), 'T9.1 placeholder person hidden from the browse list');
+
+    // T9.2 keyboard resize while list is open: little room below -> list flips up
+    inp().getBoundingClientRect && (inp()._rect = { top: 700, bottom: 750, left: 0, right: 300, width: 300, height: 50 });
+    const rowEl = h.shadow.getElementById('ext-cmd-row');
+    if (rowEl) rowEl._rect = { top: 700, bottom: 750, left: 0, right: 300, width: 300, height: 50 };
+    ev(inp(), 'input'); // re-render list
+    assert.strictEqual(list().classList.contains('up'), true, 'T9.2 list flips above the field when there is no room below');
+    if (rowEl) rowEl._rect = { top: 100, bottom: 150, left: 0, right: 300, width: 300, height: 50 };
+    ev(inp(), 'input');
+    assert.strictEqual(list().classList.contains('up'), false, 'T9.2 list is below the field when there is room');
+
+    // T9.3 scroll gesture over the list: pointerdown + pointercancel (no click) must not pick
+    inp().value = 'שי';
+    ev(inp(), 'input');
+    const items = list().querySelectorAll('[data-ac-idx]');
+    assert(items.length >= 1, 'T9.3 has results');
+    const before = extState.cmdPersonId;
+    list().dispatchEvent({ type: 'pointerdown', target: items[0], preventDefault() {} });
+    list().dispatchEvent({ type: 'pointercancel', target: items[0] });
+    assert.strictEqual(extState.cmdPersonId, before, 'T9.3 scroll/cancel does not pick');
+
+    // T9.4 pick on click, then ghost clicks on Back within 450ms are ignored, later ones work
+    h.fakeDate.frozen = true;
+    list().dispatchEvent({ type: 'pointerdown', target: items[0], preventDefault() {} });
+    list().dispatchEvent({ type: 'pointerup', target: items[0] });
+    list().dispatchEvent({ type: 'click', target: items[0] });
+    assert.strictEqual(extState.cmdPersonId, '333333333', 'T9.4 click picks');
+    extState.step = 2;
+    ev(back(), 'pointerdown'); ev(back(), 'pointerup'); ev(back(), 'click');
+    assert.strictEqual(extState.step, 2, 'T9.4 ghost Back tap right after a pick is ignored');
+    h.fakeDate.frozen = false;
+    ev(back(), 'click');
+    assert.strictEqual(extState.step, 1, 'T9.4 Back works after the guard window');
+
+    // T9.5 sticky: erase text and blur restores; blank / unknown / short IDs never wipe the pick
+    extState.step = 2; h.api.renderStep2();
+    const idBefore = extState.cmdPersonId;
+    const shown = inp().value;
+    inp().focus(); inp().value = ''; ev(inp(), 'input'); inp().blur();
+    assert.strictEqual(inp().value, shown, 'T9.5 blur after erasing restores the pick');
+    inp().focus(); inp().value = '12345'; ev(inp(), 'input'); inp().blur();
+    assert.strictEqual(inp().value, shown, 'T9.5 short ID is not committed, pick restored');
+    assert.strictEqual(extState.cmdPersonId, idBefore, 'T9.5 state unchanged');
+
+    // T9.6 recorder saw the interaction without leaking IDs/names
+    const rep = h.api.buildSessionReport ? h.api.buildSessionReport({}) : '';
+    if (rep) {
+      assert(/ac_pick/.test(rep), 'T9.6 recorder logged the pick');
+      assert(!/333333333|222222222|שי חייאב|דן לוי/.test(rep), 'T9.6 recorder report has no full IDs or names');
+    }
+    console.log('PASS: Test 9 - Simulated touch/click sequences (tap, keyboard flip, scroll cancel, ghost clicks, sticky pick)');
+  }
+
+  console.log('\nAll 9 Step 2 / Quick Close / Diagnostic Log / touch-sequence tests passed.');
 }
 
 runTests().catch(err => {
