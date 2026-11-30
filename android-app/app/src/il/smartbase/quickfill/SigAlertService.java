@@ -64,7 +64,8 @@ public class SigAlertService extends Service {
     private Handler handler;
     private PowerManager.WakeLock wakeLock;
     private volatile boolean pollInFlight = false;
-    private int closedReads = 0;
+    private volatile int closedReads = 0;
+    private volatile String closedTid = "";
     private final Set<String> notifiedIds = new HashSet<>();
     private final Set<String> pendingLastPoll = new HashSet<>();
     private boolean expiredShown = false;
@@ -408,11 +409,14 @@ public class SigAlertService extends Service {
                             break;
                         }
                     }
+                    if (!tid.equals(closedTid)) { closedTid = tid; closedReads = 0; }
                     closedReads = closedNow ? closedReads + 1 : 0;
+                    final String stopTid = tid;
                     if (closedReads >= 2) {
                         closedReads = 0;
                         if (handler != null) handler.post(() -> {
                             try {
+                                if (!TripForegroundService.isTripActive() || !stopTid.equals(TripForegroundService.getActiveTicketId().replaceAll("[^0-9]", ""))) return;
                                 Intent stop = new Intent(SigAlertService.this, TripForegroundService.class);
                                 stop.setAction(TripForegroundService.ACTION_STOP_TRIP);
                                 startService(stop);

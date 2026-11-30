@@ -2983,6 +2983,7 @@
         pointer-events: none;
       }
       .qf-dock > * { pointer-events: auto; }
+      .qf-dock.side-r { left: auto; right: 0; }
       .quickfill-fab {
         position: absolute;
         top: 0;
@@ -3049,6 +3050,7 @@
       .qf-alert.show { display: flex; }
       .qf-alert .hud-actions { display: flex; flex-direction: row; gap: 6px; }
       .qf-dock.has-alert .quickfill-fab::after { content: ''; position: absolute; top: 4px; right: 5px; width: 10px; height: 10px; border-radius: 50%; background: #ef4444; border: 1px solid #fff; }
+      .qf-dock.side-r.has-alert .quickfill-fab::after { right: auto; left: 5px; }
       .qf-panel .hud-btn { width: 100%; text-align: center; white-space: normal; }
 
       .drawer-overlay {
@@ -6541,7 +6543,9 @@
       const card = findFirstPendingTicketCard();
       const cardTxt = card ? String(card.innerText || card.textContent || '') : '';
       if (!card || /הסתיימה|הושלמה|נסגרה|סגורה|בוטלה|ק["״׳']?מ\s*(סופי|ב?סיום)/.test(cardTxt)) return false;
-      const key = String(li.ticketId || extractCardTicketId(card, card) || '');
+      const cardId = String(extractCardTicketId(card, card) || '');
+      if (li.ticketId && cardId && String(li.ticketId) !== cardId) return false;   // the signed card is not the one we looked at
+      const key = String(li.ticketId || cardId || '');
       if (!key) return false;                       // cannot identify the ticket: do not guess
       const done = JSON.parse(localStorage.getItem('sbqf_autotrip_done') || '[]');
       if (done.indexOf(key) >= 0) return false;
@@ -6736,6 +6740,7 @@
     setBubbleOpen(true);
   }
   function hideAssignAlert() {
+    try { if (window.__qfAssignNavTimer) { clearTimeout(window.__qfAssignNavTimer); window.__qfAssignNavTimer = 0; } } catch (_) {}
     const box = shadow.getElementById('qf-assign-alert');
     if (box) { box.classList.remove('show'); box.innerHTML = ''; }
     dock.classList.remove('has-alert');
@@ -6753,8 +6758,10 @@
     } catch (_) {}
     showAssignAlert(lines);
     // back to the tickets list so he can see which open ticket blocks it; nothing is retried automatically
-    await delay(900);
-    try { window.location.hash = '#/home/requests'; } catch (_) {}
+    window.__qfAssignNavTimer = setTimeout(() => {
+      window.__qfAssignNavTimer = 0;
+      try { window.location.hash = '#/home/requests'; } catch (_) {}
+    }, 900);
   }
 
   async function runFullAutopilot() {
