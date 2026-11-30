@@ -862,7 +862,30 @@ async function runTests() {
     console.log('PASS: Test 13 - unknown ID leaves no placeholder (crew hint kept for ticket page)');
   }
 
-  console.log('\nAll 13 Task 3 tests passed.');
+  // Test 14: two roles share the same unresolved ID; ticket crew lists the person under both roles
+  {
+    const h = createHarness();
+    const ui = buildStep2RoleCards(h.rootDoc);
+    await h.api.fillAndVerifyOfficialRole(2, '277777777', 120);
+    await h.api.fillAndVerifyOfficialRole(3, '277777777', 120);
+    h.resetDoc();
+    const w = new MockElement('DIV');
+    w.appendChild(new MockElement('H2', {}, 'צוות משימה'));
+    for (const role of ['מפקד משלח', 'מפקד משימה']) {
+      const r = new MockElement('DIV');
+      r.appendChild(new MockElement('DIV', {}, 'דן לוי'));
+      r.appendChild(new MockElement('DIV', {}, role));
+      r.appendChild(new MockElement('A', { href: 'tel:0509998888' }, '📞'));
+      w.appendChild(r);
+    }
+    h.rootDoc.appendChild(w);
+    h.api.learnNamesFromSmartBaseState();
+    const got = h.appData.people.filter(p => p.id === '277777777');
+    assert(got.length >= 1 && got.every(p => p.name === 'דן לוי'), 'shared ID saved with ticket name');
+    console.log('PASS: Test 14 - shared ID across roles');
+  }
+
+  console.log('\nAll 14 Task 3 tests passed.');
 }
 
 runTests().catch(err => {
