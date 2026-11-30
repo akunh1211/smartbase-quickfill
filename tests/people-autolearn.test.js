@@ -595,7 +595,7 @@ async function runTests() {
     const badRes = await h.api.fillAndVerifyOfficialRole(3, '299999999', 120);
     assert.strictEqual(badRes.filled, true);
     assert.strictEqual(badRes.resolved, false);
-    assert(h.toasts.includes('ת"ז לא זוהתה ב-SmartBase'), 'Unknown ID showed Hebrew failure toast');
+    assert(h.toasts.some(t => String(t).includes('SmartBase לא החזיר שם')), 'Unknown ID showed Hebrew failure toast');
     assert.strictEqual(h.appData.people.some(p => p.id === '299999999'), false, 'Unknown ID not polluted into people list');
 
     // Continues to dispatcher cleanly

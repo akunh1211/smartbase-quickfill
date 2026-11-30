@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SmartBase מילוי מהיר לכרטיס עבודה
 // @namespace    https://smartbase-quickfill.local/
-// @version      3.6.0
+// @version      3.6.1
 // @description  מילוי מהיר של כרטיסי עבודה ב-SmartBase: חיפוש והשלמה אוטומטית, אישור וחתימה יציבים בשלב 3, מעקב חתימות ברקע גם במסך נעול, GPS וסגירה מהירה.
 // @author       SmartBase QuickFill
 // @downloadURL  https://raw.githubusercontent.com/akunh1211/smartbase-quickfill/fixes/smartbase-quickfill.user.js
@@ -19,7 +19,7 @@
 (function () {
   'use strict';
 
-  const SCRIPT_VERSION = '3.6.0';
+  const SCRIPT_VERSION = '3.6.1';
 
   // Hide legacy built-in demo FAB if running on smartbase.html / simulator.html
   function hideLegacyDemoFab() {
@@ -925,12 +925,15 @@
     driverChoice: 'me',
     driverPersonId: getSortedPeople()[0]?.id || '',
     driverCustomId: '',
+    driverCustomName: '',
     cmdChoice: 'me',
     cmdPersonId: getSortedPeople()[0]?.id || '',
     cmdCustomId: '',
+    cmdCustomName: '',
     dispChoice: 'person',
     dispPersonId: getSortedPeople()[0]?.id || '',
     dispCustomId: '',
+    dispCustomName: '',
     quickOdometer: '',
     calibratingKey: null
   };
@@ -3258,6 +3261,7 @@
         padding: 4px;
       }
       .ac-list.open { display: block; }
+      .ac-list.up { top: auto; bottom: calc(100% + 4px); }
       .ac-item {
         width: 100%;
         text-align: right;
@@ -3726,6 +3730,18 @@
     const landedWithRealName = Boolean(resolvedName && saved && !isPlaceholderPersonName(saved));
     // Person already saved with a real name: SmartBase may not return a name for people it does not
     // know (empty name/phone on its card). That is not a failure; keep the saved name, no error toast.
+    const manualNameKey = { driver: 'driverCustomName', cmd: 'cmdCustomName', disp: 'dispCustomName' }[def.key];
+    const manualName = manualNameKey && typeof extState !== 'undefined' && extState ? sanitizeResolvedPersonName(extState[manualNameKey]) : '';
+    if (!landedWithRealName && !resolvedName && manualName && isValidResolvedPersonName(manualName)) {
+      const up = upsertSavedPersonFullName(cleanId, manualName, def.role, { src: 'manual_name' });
+      const nowSaved = (appData.people || []).find(p => p && String(p.id || '').replace(/\D/g, '') === cleanId);
+      if (up.changed || (nowSaved && !isPlaceholderPersonName(nowSaved))) {
+        clearPendingNameLookupForRole(def.key);
+        apTrace(`step2:idManualName:role=${def.key}:id=${maskIdNumber(cleanId)}`);
+        showToast('✓ השם שהזנת נשמר לת"ז');
+        return { filled: true, resolved: true };
+      }
+    }
     if (!landedWithRealName && !resolvedName && saved && !isPlaceholderPersonName(saved)) {
       clearPendingNameLookupForRole(def.key);
       try {
@@ -3737,8 +3753,7 @@
       return { filled: true, resolved: true };
     }
     if (!landedWithRealName) {
-      // Keep the pending id so the name can still be learned later (ticket crew section) if SmartBase shows it.
-      if (resolvedName) clearPendingNameLookupForRole(def.key);
+      clearPendingNameLookupForRole(def.key);
       try {
         if (typeof logPeopleSave === 'function') {
           let failReason = 'lookup_timeout';
@@ -6395,7 +6410,29 @@
         `).join('');
       }
       if (openList) listEl.classList.add('open');
+      if (listEl.classList.contains('open')) positionList();
     };
+
+    // Keep the list inside the visible area (above the on-screen keyboard); flip up when there is little room below.
+    const positionList = () => {
+      try {
+        const anchor = rowEl || inputEl;
+        const vv = window.visualViewport;
+        const vh = vv ? vv.height : window.innerHeight;
+        const rect = anchor.getBoundingClientRect();
+        const below = vh - rect.bottom - 12;
+        const above = rect.top - 12;
+        const wantUp = below < 150 && above > below;
+        const room = wantUp ? above : below;
+        listEl.style.maxHeight = Math.max(96, Math.min(205, room)) + 'px';
+        listEl.classList.toggle('up', wantUp);
+      } catch (_) {}
+    };
+    try {
+      if (window.visualViewport && typeof window.visualViewport.addEventListener === 'function') {
+        window.visualViewport.addEventListener('resize', () => { if (listEl.classList.contains('open')) positionList(); });
+      }
+    } catch (_) {}
 
     const clearAndOpen = () => {
       if (clearOnTap && hasCommittedValue && inputEl.value && inputEl.value.trim().length > 0) {
@@ -6729,10 +6766,28 @@
       return items;
     };
 
+    const personNeedsManualName = (idVal, customVal) => {
+      const id = String(idVal === NEW_ID_VAL ? customVal : idVal || '').replace(/\D/g, '');
+      if (id.length !== 9 || id === appData.myId) return false;
+      const ex = (appData.people || []).find(p => p && String(p.id || '').replace(/\D/g, '') === id);
+      return !ex || isPlaceholderPersonName(ex);
+    };
     const buildPeopleItems = (raw, preferredRole) => {
       const livePeople = getSortedPeople();
       const canonicalPref = normalizeTeamRole(preferredRole);
-      const items = livePeople.map(p => {
+      const qDigits = String(raw || '').replace(/\D/g, '');
+      const items = livePeople.filter(p => !isPlaceholderPersonName(p) || (qDigits.length >= 3 && String(p.id || '').includes(qDigits))).map(p => {
+        if (isPlaceholderPersonName(p)) {
+          return {
+            value: p.id,
+            label: `ללא שם (${p.id})`,
+            displayValue: p.id,
+            searchText: `${p.id}`,
+            isRecent: false,
+            isRoleMatch: false,
+            sub: 'אפשר להוסיף שם למטה'
+          };
+        }
         const teamRole = normalizeTeamRole(p.role) || '';
         const searchRole = teamRole || p.role || '';
         return {
@@ -6805,6 +6860,9 @@
             </div>
             <div id="ext-drv-list" class="ac-list"></div>
           </div>
+          <div id="ext-drv-name-wrap" style="display:${personNeedsManualName(extState.driverPersonId, extState.driverCustomId) ? 'block' : 'none'};">
+            <input id="ext-drv-name" class="input" type="text" autocomplete="off" value="${escapeHtml(extState.driverCustomName || '')}" placeholder="שם מלא (רק אם SmartBase לא מכיר את הת&quot;ז)" />
+          </div>
         ` : ''}
       </div>
 
@@ -6821,6 +6879,9 @@
             </div>
             <div id="ext-cmd-list" class="ac-list"></div>
           </div>
+          <div id="ext-cmd-name-wrap" style="display:${personNeedsManualName(extState.cmdPersonId, extState.cmdCustomId) ? 'block' : 'none'};">
+            <input id="ext-cmd-name" class="input" type="text" autocomplete="off" value="${escapeHtml(extState.cmdCustomName || '')}" placeholder="שם מלא (רק אם SmartBase לא מכיר את הת&quot;ז)" />
+          </div>
         ` : ''}
       </div>
 
@@ -6836,6 +6897,9 @@
               <input id="ext-disp-search" class="input" type="text" autocomplete="off" value="${escapeHtml(formatPersonDisplay(extState.dispPersonId, extState.dispCustomId))}" placeholder="חפש שם משלח (למשל: שי) או ת&quot;ז..." />
             </div>
             <div id="ext-disp-list" class="ac-list"></div>
+          </div>
+          <div id="ext-disp-name-wrap" style="display:${personNeedsManualName(extState.dispPersonId, extState.dispCustomId) ? 'block' : 'none'};">
+            <input id="ext-disp-name" class="input" type="text" autocomplete="off" value="${escapeHtml(extState.dispCustomName || '')}" placeholder="שם מלא (רק אם SmartBase לא מכיר את הת&quot;ז)" />
           </div>
         ` : ''}
       </div>
@@ -6986,6 +7050,19 @@
     const wireRolePerson = (inputId, listId, rowId, idKey, customKey, roleKey, roleLabel) => {
       const inp = shadow.getElementById(inputId);
       if (!inp) return;
+      const nameKey = { driver: 'driverCustomName', cmd: 'cmdCustomName', disp: 'dispCustomName' }[roleKey];
+      const nameInp = shadow.getElementById(inputId.replace('-search', '-name'));
+      const nameWrap = shadow.getElementById(inputId.replace('-search', '-name-wrap'));
+      const refreshNameField = () => {
+        if (!nameWrap) return;
+        nameWrap.style.display = personNeedsManualName(extState[idKey], extState[customKey]) ? 'block' : 'none';
+      };
+      if (nameInp && nameKey) {
+        nameInp.addEventListener('input', () => { extState[nameKey] = nameInp.value; });
+      }
+      const listElForName = shadow.getElementById(listId);
+      ['input', 'blur', 'focus'].forEach(ev => inp.addEventListener(ev, () => setTimeout(refreshNameField, 0)));
+      if (listElForName) ['pointerdown', 'click'].forEach(ev => listElForName.addEventListener(ev, () => setTimeout(refreshNameField, 60)));
       wireAutocomplete({
         inputEl: inp,
         listEl: shadow.getElementById(listId),
