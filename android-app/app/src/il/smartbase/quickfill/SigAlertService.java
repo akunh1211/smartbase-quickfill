@@ -43,7 +43,17 @@ public class SigAlertService extends Service {
     public static final int NOTIF_ID_PENDING = 4011;
     public static final int NOTIF_ID_EXPIRED = 4012;
     private static final String PREFS = "sb_sigalert";
-    private static final long POLL_MS = 30000L;
+    private static final long POLL_MS = 10000L;
+    private static final long MAX_BACKOFF_MS = 60000L;
+    private volatile long intervalMs = POLL_MS;
+
+    private void backoff() {
+        intervalMs = Math.min(MAX_BACKOFF_MS, intervalMs * 2);
+    }
+
+    private void recover() {
+        intervalMs = POLL_MS;
+    }
     private static final String HOST = "https://smartbase.digital.idf.il/";
 
     private static volatile String authHeader = "";
@@ -67,7 +77,7 @@ public class SigAlertService extends Service {
                 return;
             }
             if (!pollInFlight) pollAsync();
-            if (handler != null) handler.postDelayed(this, POLL_MS);
+            if (handler != null) handler.postDelayed(this, intervalMs);
         }
     };
 
@@ -216,7 +226,7 @@ public class SigAlertService extends Service {
         Notification.Builder b = builder(CHANNEL_FG)
                 .setSmallIcon(android.R.drawable.ic_popup_reminder)
                 .setContentTitle("🔔 מעקב חתימות ממתינות פעיל")
-                .setContentText("בודק כל 30 שניות • נעצר 10 דקות אחרי סגירת האפליקציה (או בסוף הנסיעה)")
+                .setContentText("בודק כל כ-10 שניות • נעצר 10 דקות אחרי סגירת האפליקציה (או בסוף הנסיעה)")
                 .setOngoing(true)
                 .setContentIntent(openPi("", 4511))
                 .addAction(android.R.drawable.ic_menu_close_clear_cancel, "כבה", offPi());
@@ -311,11 +321,13 @@ public class SigAlertService extends Service {
                 if (code == 401 || code == 403) {
                     final int c = code;
                     diag = "http " + c + " (session expired?)";
+                    backoff();
                     if (handler != null) handler.post(this::onSessionExpired);
                     return;
                 }
                 if (code != 200 && code != 201) {
                     diag = "http " + code;
+                    backoff();
                     return;
                 }
                 StringBuilder sb = new StringBuilder();
@@ -353,6 +365,7 @@ public class SigAlertService extends Service {
                         }
                     }
                 }
+                recover();
                 // An open ticket that includes me = a trip in progress: keep watching until it is closed.
                 if (withMe > 0) renew(SigAlertService.this);
                 diag = "ok missions=" + arr.length() + " active=" + active + " withMe=" + withMe + " pendingMine=" + pendingMine
@@ -360,6 +373,7 @@ public class SigAlertService extends Service {
                 if (handler != null) handler.post(() -> onPendingResult(pendingNow));
             } catch (Exception e) {
                 diag = "error " + e.getClass().getSimpleName();
+                backoff();
             } finally {
                 if (conn != null) conn.disconnect();
                 pollInFlight = false;

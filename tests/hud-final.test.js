@@ -25,6 +25,7 @@ console.log('PASS: HUD placement and final press / open first ticket wiring');
   const m = fs.readFileSync(require('path').join(__dirname, '..', 'android-app/app/src/il/smartbase/quickfill/MainActivity.java'), 'utf8');
   assert(src.includes('syncSigAlertNative') && src.includes('setSigAlert') && src.includes('ignoreTicketId') && src.includes('sigAlertDomFallback'));
   assert(!src.includes('qf-bell'), 'no toggle');
+  assert(j.includes('POLL_MS = 10000L') && j.includes('MAX_BACKOFF_MS') && j.includes('backoff()') && j.includes('recover()'), '10s poll with backoff');
   assert(j.includes('WINDOW_MS') && j.includes('isTripActive') && j.includes('isSigned') && j.includes('4012'), 'window, trip, pending detection, session expired');
   assert(m.includes('SigAlertService.renew') && m.includes('setSigAlert') && m.includes('getSigAlertDiag'));
   assert(src.includes('autoStartSignWatchFromList') && src.includes('autoStartSignWatchFromList();\n    const meta') && j.includes('if (withMe > 0) renew('), 'auto start from list + open ticket keeps native alive');
