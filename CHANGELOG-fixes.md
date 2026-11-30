@@ -26,3 +26,12 @@
 - **סיכונים**: חילוץ הצוות תלוי במבנה ה-DOM של דף כרטיס העבודה הראשון.
 
 NOTE: when merging fixes into main, change @updateURL/@downloadURL back to the main raw URL
+
+## Real-ticket round (TEST app, package il.smartbase.quickfill.fixes, script 3.6.2, app 1.4.1 / code 20)
+
+- Session recorder: privacy-safe log of taps, screens and autopilot steps in both modes (overlay and regular page); IDs, phones, names and typed values are masked. Included in the diagnostics copy.
+- Autopilot after the signature is saved: the toast no longer covers the bottom button, the final button is pressed, the first ticket opens (retries until the list appears), then crew names and roles are read and matched BY ROLE to the IDs typed in quick fill (works when two roles share an ID) and saved ID -> name in the Manage tab. Respects the "open ticket after save" option.
+- Quick close: runs from the list or ticket "כן, הגעתי" button (entry A) and from the ticket's own "סיום נסיעה" button (entry B). Fills "ק"מ סיום", waits for the dialog button to enable, presses it, verifies closure. The confirm window with editable km stays (correction option). Entry B only clicks the button on the matching ticket.
+- Co-sign: for a ticket opened by another crew member the HUD offers "חתימה": presses the sign button (exact 'חתימה', tolerant fallback), replays the saved signature and saves. Never touches km or IDs.
+- Signature-waiting alert (SigAlertService, Android only, no on/off switch): polls the missions list every ~10s (backoff x2 up to 60s on errors / 401 / 403 / 429), active for 15 minutes after each app open or use, for the whole trip while km tracking runs, and while an open ticket includes the user. Vibrates and posts a high-priority notification when a ticket waits for the user's signature (tap opens it); "session expired" notice on 401/403; "כבה" action in the notification. The everyone-signed watch now starts automatically when the list shows a ticket waiting for signatures. Existing km tracking and sign watch are unchanged.
+- Known limits: not verified on a real pending-signature capture (official fields are assumed from the existing sign-watch parsing); phone battery limits can delay polling; no start after reboot until the app is opened; the auth header is kept in memory only, so after an app restart the first poll relies on cookies until the page re-shares it.
