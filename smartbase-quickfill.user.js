@@ -6442,6 +6442,7 @@
 
   function tickWatcherAndHud() {
     sigAlertDomFallback();
+    autoStartSignWatchFromList();
     const meta = extractOpenTicketMeta();
     const listState = detectRequestsListTicketState();
     const nativeWatch = getNativeSignWatchState();
@@ -8327,6 +8328,32 @@
     lastSigAlertSig = sig;
     window.AndroidTrip.setSigAlert(JSON.stringify(payload));
     try { sessRec('sigalert', 'config sent to native'); } catch (_) {}
+  }
+  // Auto-start the everyone-signed watch when the list shows an open ticket waiting for signatures (no button needed).
+  let autoSignWatchKey = '';
+  function autoStartSignWatchFromList() {
+    try {
+      if (!window.AndroidTrip || typeof window.AndroidTrip.startSignWatch !== 'function') return;
+      if (!/smartbase\.digital\.idf\.il/i.test(location.hostname)) return;
+      if (extState.open || cosignInProgress) return;
+      const li = detectRequestsListTicketState();
+      if (!li.onList || li.hasYesArrived) return;
+      if (getNativeSignWatchState().active) return;
+      const card = findFirstPendingTicketCard();
+      if (!card) return;
+      const tid = extractCardTicketId(card, card) || li.ticketId || '';
+      const key = tid || 'list';
+      if (autoSignWatchKey === key) return;
+      autoSignWatchKey = key;
+      startPendingSignWatcher({
+        ticketId: String(tid || window.__SB_QF_LAST_CREATED_TICKET_ID__ || ''),
+        plate: '',
+        route: li.route || 'כרטיס עבודה',
+        startOdo: 0,
+        ticketUrl: tid ? `${location.origin}/#/task/${tid}` : `${location.origin}/#/home/requests`
+      });
+      try { sessRec('sigalert', 'auto-started sign watch from list'); } catch (_) {}
+    } catch (_) {}
   }
   function sigAlertDomFallback() {
     try {

@@ -27,5 +27,6 @@ console.log('PASS: HUD placement and final press / open first ticket wiring');
   assert(!src.includes('qf-bell'), 'no toggle');
   assert(j.includes('WINDOW_MS') && j.includes('isTripActive') && j.includes('isSigned') && j.includes('4012'), 'window, trip, pending detection, session expired');
   assert(m.includes('SigAlertService.renew') && m.includes('setSigAlert') && m.includes('getSigAlertDiag'));
+  assert(src.includes('autoStartSignWatchFromList') && src.includes('autoStartSignWatchFromList();\n    const meta') && j.includes('if (withMe > 0) renew('), 'auto start from list + open ticket keeps native alive');
   console.log('PASS: signature alert wiring');
 }

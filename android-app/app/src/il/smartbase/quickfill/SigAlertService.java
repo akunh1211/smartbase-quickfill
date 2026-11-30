@@ -353,6 +353,8 @@ public class SigAlertService extends Service {
                         }
                     }
                 }
+                // An open ticket that includes me = a trip in progress: keep watching until it is closed.
+                if (withMe > 0) renew(SigAlertService.this);
                 diag = "ok missions=" + arr.length() + " active=" + active + " withMe=" + withMe + " pendingMine=" + pendingMine
                         + " officialKeys=" + offKeys;
                 if (handler != null) handler.post(() -> onPendingResult(pendingNow));
