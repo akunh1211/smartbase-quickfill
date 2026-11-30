@@ -580,6 +580,28 @@
       } catch (_) {}
     };
 
+    // Names the app already receives in SmartBase's own "my missions" response (no extra calls): id -> full name.
+    const harvestMissionNames = (rawUrl, data) => {
+      try {
+        if (!/\/workcard\/api\/mission\/getMissionsByUser\b/i.test(String(rawUrl || ''))) return;
+        const map = window.__SB_QF_MISSION_NAMES__ = window.__SB_QF_MISSION_NAMES__ || {};
+        const walk = (o, depth) => {
+          if (!o || typeof o !== 'object' || depth > 8) return;
+          if (Array.isArray(o)) { for (let i = 0; i < o.length && i < 500; i++) walk(o[i], depth + 1); return; }
+          const rawId = o.factorId !== undefined ? o.factorId : undefined;
+          const fn = String(o.factorFirstName || '').trim();
+          const ln = String(o.factorLastName || '').trim();
+          if (rawId !== undefined && (fn || ln)) {
+            let id = String(rawId).replace(/\D/g, '');
+            if (id.length === 7 || id.length === 8) id = id.padStart(9, '0');
+            if (id.length === 9) map[id] = (fn + ' ' + ln).replace(/\s+/g, ' ').trim();
+          }
+          for (const k of Object.keys(o)) { const v = o[k]; if (v && typeof v === 'object') walk(v, depth + 1); }
+        };
+        walk(data, 0);
+      } catch (_) {}
+    };
+
     const captureCreatedTicketId = (rawUrl, data) => {
       try {
         const uStr = String(rawUrl || '');
@@ -623,6 +645,7 @@
                   cachePhonesFromJson(data, 0);
                   cacheStationsFromApi(url, data);
                   recordApiSchema(upperMethod, url, res.status, data, false);
+                  harvestMissionNames(url, data);
                   if (upperMethod === 'POST') captureCreatedTicketId(url, data);
                 }).catch(() => {});
               }
@@ -692,6 +715,7 @@
             cachePhonesFromJson(parsed, 0);
             cacheStationsFromApi(this.__sbUrl, parsed);
             recordApiSchema(upperMethod, this.__sbUrl, this.status, parsed, false);
+            harvestMissionNames(this.__sbUrl, parsed);
             if (upperMethod === 'POST') captureCreatedTicketId(this.__sbUrl, parsed);
           }
         } catch (_) {}
@@ -2103,6 +2127,16 @@
             const itemName = extractOfficialNameFromObj(item);
             if (itemId && itemName) record(itemId, itemName, role, 'history');
           }
+        }
+      }
+
+      // 2b. Placeholders whose ID appears in SmartBase's own missions response (data the app already received)
+      const mNames = window.__SB_QF_MISSION_NAMES__;
+      if (mNames && typeof mNames === 'object') {
+        for (const p of (appData.people || [])) {
+          if (!p || !p.id || !isPlaceholderPersonName(p)) continue;
+          const pid = String(p.id).replace(/\D/g, '');
+          if (mNames[pid]) record(pid, mNames[pid], p.role || 'צוות', 'missions_list');
         }
       }
 
