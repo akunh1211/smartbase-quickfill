@@ -16,6 +16,6 @@ console.log('PASS: HUD placement and final press / open first ticket wiring');
   assert(!/setCurrKilometrage|findField\('odometer'\)|quickOdometer|setNativeInputValue/.test(body), 'cosign never changes km');
   assert(src.includes("id=\"hud-cosign\"") && src.includes("querySelector('#hud-cosign')"), 'HUD offers the sign button');
   const fn = src.slice(src.indexOf('function findCosignButton'), src.indexOf('let cosignInProgress'));
-  assert(fn.includes('^חתימה$') && fn.includes("closest('[role=\"dialog\"]"), 'only the exact page button, never a dialog button');
+  assert(fn.includes('^חתימה$') && fn.includes('חתימות') && fn.includes("closest('[role=\"dialog\"]"), 'exact first, tolerant fallback, never a dialog button');
   console.log('PASS: co-sign flow wiring (no km change)');
 }

@@ -4208,12 +4208,28 @@
   }
 
   // Ticket opened by another crew member: I only have to sign. The km is already entered by them and is never touched here.
+  let lastCosignLoggedText = '';
   function findCosignButton() {
-    const btns = Array.from(document.querySelectorAll('button, [role="button"]'))
+    const btns = Array.from(document.querySelectorAll('button, [role="button"], a'))
       .filter(b => !b.closest('#sb-qf-host') && !b.closest('[role="dialog"], .MuiDialog-root, .MuiModal-root') && !b.disabled && isVisible(b));
-    const cands = btns.filter(b => /^חתימה$/.test(String(b.textContent || '').replace(/\s+/g, ' ').trim()));
-    cands.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
-    return cands[0] || null;
+    const norm = b => String(b.textContent || '').replace(/\s+/g, ' ').trim();
+    const byTop = (x, y) => x.getBoundingClientRect().top - y.getBoundingClientRect().top;
+    const exact = btns.filter(b => /^חתימה$/.test(norm(b))).sort(byTop);
+    let pick = exact[0] || null;
+    if (!pick) {
+      // tolerant variants: contains 'חתימה' (not status text like 'חתימות' / 'ממתין') or the verb 'חתום'
+      const loose = btns.filter(b => {
+        const t = norm(b);
+        if (!t || t.length > 25 || /חתימות|ממתין|עקוב|התראה|דיגיטלית/.test(t)) return false;
+        return /חתימה/.test(t) || /^חתום(\s|$)/.test(t);
+      }).sort(byTop);
+      pick = loose[0] || null;
+    }
+    try {
+      const t = pick ? norm(pick).slice(0, 25) : '';
+      if (t && t !== lastCosignLoggedText) { lastCosignLoggedText = t; apTrace('cosign:found:"' + t + '"' + (exact[0] ? ':exact' : ':loose')); }
+    } catch (_) {}
+    return pick;
   }
   let cosignInProgress = false;
   async function cosignPendingTicket() {
