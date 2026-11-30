@@ -204,7 +204,6 @@
         if (!rp || !rp.value || seenPurp.has(rp.value)) continue;
         seenPurp.add(rp.value);
         migratedPurposes.push({ value: rp.value, ts: Number(rp.ts || 0) });
-        if (migratedPurposes.length >= MAX_RECENTS) break;
       }
       const rawRecentVehicles = Array.isArray(parsed.recentVehicles) ? parsed.recentVehicles : [];
       const vehicles = Array.isArray(parsed.vehicles) ? parsed.vehicles.slice() : [];
@@ -225,7 +224,6 @@
         if (seenVeh.has(p)) continue;
         seenVeh.add(p);
         recentVehicles.push({ plate: p, name: String(rv.name || '').trim(), ts: Number(rv.ts || 0) });
-        if (recentVehicles.length >= MAX_RECENTS) break;
       }
       return {
         myId: typeof parsed.myId === 'string' ? parsed.myId.replace(/\D/g, '').slice(0, 9) : '',
@@ -646,7 +644,7 @@
     appData.recentPurposes = [
       { value: purpose, ts: Date.now() },
       ...appData.recentPurposes.filter(x => x && x.value !== purpose)
-    ].slice(0, MAX_RECENTS);
+    ];
     if (!appData.purposeCounts || typeof appData.purposeCounts !== 'object') appData.purposeCounts = {};
     appData.purposeCounts[purpose] = Number(appData.purposeCounts[purpose] || 0) + 1;
     saveData();
@@ -664,13 +662,17 @@
   function parseVehicleInput(raw) {
     const s = String(raw || '').replace(/\s+/g, ' ').trim();
     if (!s) return { plate: '', nickname: '' };
+    // Never accept a 9-digit national ID typed into the vehicle field
+    if (/(?<!\d)\d(?:[\s-]?\d){8}(?!\d)/.test(s)) {
+      return { plate: '', nickname: '' };
+    }
     const match = s.match(/(?:צ\s*[-–—]?\s*)?(\d[\d-]{2,10}\d|\d{4,9})/);
     if (!match) {
       return { plate: '', nickname: s };
     }
     const plate = match[1].replace(/\D/g, '');
-    if (plate.length < 4 || plate.length > 9) {
-      return { plate: '', nickname: s };
+    if (plate.length < 4 || plate.length > 8) {
+      return { plate: '', nickname: plate.length >= 9 ? '' : s };
     }
     const rest = (s.slice(0, match.index) + ' ' + s.slice(match.index + match[0].length))
       .replace(/[()[\]{}•|/\\]+/g, ' ')
@@ -683,7 +685,8 @@
 
   function ensureVehicleSaved(plate, nickname) {
     const cleanPlate = String(plate || '').trim();
-    if (cleanPlate.length < 4) return false;
+    const plateDigits = cleanPlate.replace(/\D/g, '');
+    if (cleanPlate.length < 4 || plateDigits.length > 8) return false;
     if (!Array.isArray(appData.vehicles)) appData.vehicles = [];
     const cleanNick = String(nickname || '').trim();
     const existing = appData.vehicles.find(v => String(v.plate || '').trim() === cleanPlate);
@@ -707,7 +710,8 @@
 
   function recordVehicleUsage(plate, nickname) {
     const cleanPlate = String(plate || '').trim();
-    if (!cleanPlate) return;
+    const plateDigits = cleanPlate.replace(/\D/g, '');
+    if (!cleanPlate || plateDigits.length > 8) return;
     const cleanNick = String(nickname || '').trim();
     ensureVehicleSaved(cleanPlate, cleanNick);
     const saved = (appData.vehicles || []).find(v => String(v.plate || '').trim() === cleanPlate);
@@ -718,7 +722,7 @@
     appData.recentVehicles = [
       { plate: cleanPlate, name, ts: Date.now() },
       ...appData.recentVehicles.filter(x => x && String(x.plate || '').trim() !== cleanPlate)
-    ].slice(0, MAX_RECENTS);
+    ];
     saveData();
   }
 
@@ -1060,7 +1064,7 @@
   }
 
   function normHeb(s) {
-    return String(s || '').replace(/['״"`]/g, '').replace(/\s+/g, ' ').trim();
+    return String(s || '').replace(/['\u05F3״"`]/g, '').replace(/\s+/g, ' ').trim();
   }
 
   function resolveStationName(query, options) {
@@ -1115,6 +1119,17 @@
     return '*'.repeat(digits.length - 3) + digits.slice(-3);
   }
 
+  function maskIdsInDiagText(str) {
+    return String(str || '').replace(/(?<!\d)\d(?:[\s-]?\d){6,8}(?!\d)/g, m => {
+      const digits = m.replace(/\D/g, '');
+      return digits.length >= 7 && digits.length <= 9 ? maskIdNumber(digits) : m;
+    });
+  }
+
+  function maskIdRunsInText(str) {
+    return String(str || '').replace(/(?<!\d)\d{8,9}(?!\d)/g, m => maskIdNumber(m));
+  }
+
   function normalizeTeamRole(rawRole) {
     if (rawRole === 1 || rawRole === '1') return 'נהג';
     if (rawRole === 2 || rawRole === '2') return 'מפקד משלח';
@@ -1157,7 +1172,7 @@
     if (!/[\u0590-\u05FF]/.test(clean)) return false;
     if (isPlaceholderPersonName(clean)) return false;
     if (/\d{4,}/.test(clean)) return false;
-    if (/בחירת |אני |תעודת זהות|מס['״"]?\s*נייד|נייד|טלפון|הזן |לא זוה|לא נמצא|לא תקין|לא תקינה|לא קיים|שגיאה|טוען|ממתין|הושלם אוטומטית|ק"מ|ענ"א|שדה חובה/.test(clean)) {
+    if (/(?:^|[\s\-–—:.,()]+)(?:בחירת|אני|תעודת\s+זהות|מס['\u05F3״"]?\s*נייד|נייד|טלפון|הזן|לא\s+זוה\S*|לא\s+נמצא\S*|לא\s+תקין|לא\s+תקינה|לא\s+קיים|שגיאה|טוען|ממתין|הושלם\s+אוטומטית|ק["״׳']?מ|ענ["״׳']?א|שדה\s+חובה)(?:$|[\s\-–—:.,()]+)/.test(clean)) {
       return false;
     }
     return true;
@@ -1174,7 +1189,12 @@
 
   function extractOfficialIdFromObj(off) {
     if (!off || typeof off !== 'object') return '';
-    return String(off.id || off.tz || off.idNumber || off.nationalId || '').replace(/\D/g, '');
+    const raw = off.id ?? off.tz ?? off.idNumber ?? off.nationalId ?? '';
+    const digits = String(raw).replace(/\D/g, '');
+    if (digits.length === 7 || digits.length === 8) {
+      return digits.padStart(9, '0');
+    }
+    return digits;
   }
 
   function upsertSavedPersonFullName(idVal, fullName, rawRole) {
@@ -1191,19 +1211,21 @@
       const existing = appData.people[existingIdx];
       const existingHasRealName = !isPlaceholderPersonName(existing);
       const nextName = existingHasRealName ? String(existing.name || '').trim() : cleanName;
-      const existingRoleNorm = normalizeTeamRole(existing.role);
-      const nextRole = existingRoleNorm || canonicalRole;
-      const hadExtraFields = Object.keys(existing).some(k => k !== 'id' && k !== 'name' && k !== 'role');
+      const existingRoleStr = String(existing.role || '').trim();
+      const nextRole = existingRoleStr || canonicalRole;
+      const shouldClearNeedsName = !existingHasRealName && Object.prototype.hasOwnProperty.call(existing, 'needsName');
       const changed =
         existing.id !== cleanId ||
         existing.name !== nextName ||
         existing.role !== nextRole ||
-        hadExtraFields;
+        shouldClearNeedsName;
 
       if (!changed) return { changed: false, learnedName: false };
 
-      // Auto-learn keeps strictly { id, name, role } — no phone, no extra fields
-      appData.people[existingIdx] = { id: cleanId, name: nextName, role: nextRole };
+      // Preserve existing manually added fields and non-empty role; only fill missing name/role
+      const updated = { ...existing, id: cleanId, name: nextName, role: nextRole };
+      if (shouldClearNeedsName) delete updated.needsName;
+      appData.people[existingIdx] = updated;
       return { changed: true, learnedName: existingHasRealName ? false : cleanName };
     }
 
@@ -1373,16 +1395,16 @@
         factorTypeId: fid,
         role: def.role,
         cardFound: Boolean(card),
-        cardHeading: headingEl ? headingEl.textContent.replace(/\s+/g, ' ').trim() : '',
+        cardHeading: headingEl ? maskIdsInDiagText(headingEl.textContent.replace(/\s+/g, ' ').trim()) : '',
         inputFound: Boolean(input),
         attrs: input
           ? {
               tag: input.tagName.toLowerCase(),
               type: input.getAttribute('type') || '',
-              name: input.getAttribute('name') || '',
-              id: input.getAttribute('id') || '',
-              ariaLabel: input.getAttribute('aria-label') || '',
-              placeholder: input.getAttribute('placeholder') || '',
+              name: maskIdsInDiagText(input.getAttribute('name') || ''),
+              id: maskIdsInDiagText(input.getAttribute('id') || ''),
+              ariaLabel: maskIdsInDiagText(input.getAttribute('aria-label') || ''),
+              placeholder: maskIdsInDiagText(input.getAttribute('placeholder') || ''),
               inputMode: input.getAttribute('inputmode') || '',
               maskedValue: input.value ? maskIdNumber(input.value) : ''
             }
@@ -1414,11 +1436,12 @@
       if (isValidResolvedPersonName(combined)) return sanitizeResolvedPersonName(combined);
     }
 
-    // 2. Check visible text elements inside the card (resolved-name badges, helper text, chips, paragraphs)
+    // 2. Check visible text elements inside the card (resolved-name badges, chips, paragraphs; exclude MUI helper/error/alert text)
     const textEls = Array.from(cardEl.querySelectorAll('p, span, div, strong, b, h4, h5, h6'))
       .filter(el => {
         if (!isVisible(el) || el.closest('#sb-qf-host')) return false;
         if (el.closest('button, [role="button"], label, a')) return false;
+        if (el.closest('.MuiFormHelperText-root, .Mui-error, [role="alert"], [class*="FormHelperText"]')) return false;
         if (el.querySelector('input, button, select, textarea')) return false;
         return el.children.length <= 2;
       });
@@ -1433,7 +1456,7 @@
 
       let score = 0;
       const idCls = `${el.id || ''} ${typeof el.className === 'string' ? el.className : ''}`.toLowerCase();
-      if (/resolved|name|helper|chip|official|factor|user|person/.test(idCls)) score += 10;
+      if (/resolved|name|chip|official|factor|user|person/.test(idCls)) score += 10;
       if (raw.includes('זוהה') || raw.includes('✓')) score += 6;
       if (sanitized.split(' ').length >= 2) score += 5;
       if (el.children.length === 0) score += 3;
@@ -1447,6 +1470,37 @@
     return scored.length > 0 ? scored[0].name : '';
   }
 
+  let pendingLookupTicketContext = '';
+  function getCurrentPendingTicketContext() {
+    try {
+      const hash = (typeof location !== 'undefined' && location && location.hash) ? String(location.hash) : '';
+      const m = hash.match(/#\/(?:task|ticket|mission|workcard)\/(\d{3,12})/i);
+      if (m) return m[1];
+      const txt = document.body ? (document.body.innerText || document.body.textContent || '') : '';
+      const idM = txt.match(/מס['\u05F3״]?\s*נסיעה\s*[-–:]?\s*(\d{3,12})/);
+      if (idM) return idM[1];
+    } catch (_) {}
+    return '';
+  }
+
+  function syncPendingLookupTicketContext() {
+    if (!appData.pendingNameLookup || typeof appData.pendingNameLookup !== 'object') return false;
+    const keys = Object.keys(appData.pendingNameLookup);
+    if (keys.length === 0) return false;
+    const curTicket = getCurrentPendingTicketContext();
+    if (!curTicket) return false;
+    if (!pendingLookupTicketContext) {
+      pendingLookupTicketContext = curTicket;
+      return false;
+    }
+    if (pendingLookupTicketContext !== curTicket) {
+      appData.pendingNameLookup = {};
+      pendingLookupTicketContext = curTicket;
+      return true;
+    }
+    return false;
+  }
+
   function extractStep2ResolvedOfficialsFromDom() {
     const out = [];
     for (const fid of [1, 2, 3]) {
@@ -1454,12 +1508,21 @@
       const card = findOfficialRoleCard(fid);
       if (!card) continue;
       const idInput = findIdInputInContainer(card);
-      let idVal = idInput ? String(idInput.value || '').replace(/\D/g, '') : '';
-      if (idVal.length !== 9 && appData.pendingNameLookup && appData.pendingNameLookup[def.key]) {
-        const pending = String(appData.pendingNameLookup[def.key] || '').replace(/\D/g, '');
-        if (pending.length === 9) idVal = pending;
+      const inputDigits = idInput ? String(idInput.value || '').replace(/\D/g, '') : '';
+      const pending = (appData.pendingNameLookup && appData.pendingNameLookup[def.key])
+        ? String(appData.pendingNameLookup[def.key] || '').replace(/\D/g, '')
+        : '';
+
+      // If the input has digits that differ from pendingNameLookup for this role, clear stale lookup
+      if (inputDigits && pending && inputDigits !== pending) {
+        delete appData.pendingNameLookup[def.key];
       }
-      if (idVal.length !== 9) {
+
+      let idVal = inputDigits;
+      if (idVal.length !== 9 && !inputDigits && pending.length === 9) {
+        idVal = pending;
+      }
+      if (idVal.length !== 9 && !idInput) {
         const m = (card.textContent || '').match(/\b(\d{9})\b/);
         if (m) idVal = m[1];
       }
@@ -1544,7 +1607,7 @@
       const allNodes = Array.from(rootEl.querySelectorAll('*'))
         .filter(el =>
           !el.closest('#sb-qf-host') &&
-          !el.closest('button, input, select, textarea, a[href^="tel:"]') &&
+          !el.closest('button, input, select, textarea, a[href^="tel:"], .MuiFormHelperText-root, .Mui-error, [role="alert"], [class*="FormHelperText"]') &&
           el.children.length === 0 &&
           isDisplayedInDom(el)
         );
@@ -1569,13 +1632,14 @@
         if (!txt || txt.length > 80) continue;
 
         // 1. Inline "role: name" / "role - name" / "name - role" / "שם הנהג - name"
-        const namedPrefixMatch = txt.match(/^שם\s+(?:ה)?(נהג|מפקד משימה|מפקד משלח|משלח)\s*[:\-–—]\s*(.+)$/);
+        //    Keep hyphens inside Hebrew names (e.g. אבי-חי) intact by requiring spaces around ASCII '-'
+        const namedPrefixMatch = txt.match(/^שם\s+(?:ה)?(נהג|מפקד משימה|מפקד משלח|משלח)\s*(?::|\s[-–—]\s|[–—])\s*(.+)$/);
         if (namedPrefixMatch) {
           const r = normalizeTeamRole(namedPrefixMatch[1]);
           if (r) recordRoles([r], namedPrefixMatch[2]);
           continue;
         }
-        const splitMatch = txt.match(/^(.+?)\s*(?::|[-–—•])\s*(.+)$/);
+        const splitMatch = txt.match(/^(.+?)(?:\s*:\s*|\s+[-–—•]\s+|\s*[–—•]\s*)(.+)$/);
         if (splitMatch) {
           const leftRoles = parseRolesList(splitMatch[1]);
           const rightRoles = parseRolesList(splitMatch[2]);
@@ -1671,13 +1735,16 @@
       }
     } catch (_) {}
 
-    // 2. Fallback: check Step 2 role card DOM
+    // 2. Fallback: check Step 2 role card DOM (only bind to the exact ID currently in this field)
     try {
       const card = findOfficialRoleCard(factorTypeId);
       if (card) {
         const idInput = findIdInputInContainer(card);
         const inputDigits = idInput ? String(idInput.value || '').replace(/\D/g, '') : '';
-        if (!inputDigits || inputDigits === cleanId) {
+        const cardHasSameId = idInput
+          ? inputDigits === cleanId
+          : new RegExp(`(?:^|\\D)${cleanId}(?:\\D|$)`).test(card.textContent || '');
+        if (cardHasSameId) {
           const domName = extractResolvedNameFromRoleCard(card, idInput);
           if (isValidResolvedPersonName(domName)) return domName;
         }
@@ -1690,6 +1757,10 @@
   function learnNamesFromSmartBaseState() {
     const learned = [];
     let dirty = false;
+
+    if (syncPendingLookupTicketContext()) {
+      dirty = true;
+    }
 
     const record = (idVal, fullName, rawRole) => {
       const res = upsertSavedPersonFullName(idVal, fullName, rawRole);
@@ -2489,6 +2560,9 @@
       appData.pendingNameLookup = {};
     }
     appData.pendingNameLookup[roleKey] = cleanId;
+    if (typeof getCurrentPendingTicketContext === 'function') {
+      pendingLookupTicketContext = getCurrentPendingTicketContext();
+    }
     saveData();
   }
 
@@ -3440,6 +3514,7 @@
 
     const filled = await fillOfficialIdByFactorType(factorTypeId, cleanId, 6000);
     if (!filled) {
+      clearPendingNameLookupForRole(def.key);
       showToast('ת"ז לא זוהתה ב-SmartBase');
       return { filled: false, resolved: false };
     }
@@ -3450,6 +3525,9 @@
       150
     );
 
+    if (resolvedName && !isOwnId) {
+      upsertSavedPersonFullName(cleanId, resolvedName, def.role);
+    }
     learnNamesFromSmartBaseState();
 
     if (isOwnId) {
@@ -3465,6 +3543,7 @@
     const saved = (appData.people || []).find(p => p && String(p.id || '').replace(/\D/g, '') === cleanId);
     const landedWithRealName = Boolean(resolvedName && saved && !isPlaceholderPersonName(saved));
     if (!landedWithRealName) {
+      clearPendingNameLookupForRole(def.key);
       apTrace(`step2:idNotResolved:role=${def.key}:id=${maskIdNumber(cleanId)}`);
       showToast('ת"ז לא זוהתה ב-SmartBase');
       return { filled: true, resolved: false };
@@ -4197,10 +4276,10 @@
     return false;
   }
 
-  function isClickableArrivalTarget(el) {
+  function isClickableArrivalTarget(el, includeDisabled = false) {
     if (!el || el.nodeType !== 1 || el === document.body || el === document.documentElement) return false;
     if (el.closest('#sb-qf-host')) return false;
-    if (isButtonDisabled(el)) return false;
+    if (!includeDisabled && isButtonDisabled(el)) return false;
     const tag = el.tagName;
     if (tag === 'BUTTON' || tag === 'A') return true;
     if (el.getAttribute('role') === 'button') return true;
@@ -4208,20 +4287,21 @@
     return false;
   }
 
-  function findClosestClickableArrivalEl(el) {
+  function findClosestClickableArrivalEl(el, includeDisabled = false) {
     let cur = el;
     for (let depth = 0; cur && depth <= 6 && cur !== document.body && cur !== document.documentElement; depth++, cur = cur.parentElement) {
       if (cur.closest && cur.closest('#sb-qf-host')) return null;
       if (depth > 0 && looksLikeWholeTicketCard(cur)) return null;
-      if (isClickableArrivalTarget(cur) && !looksLikeWholeTicketCard(cur)) {
+      if (isClickableArrivalTarget(cur, includeDisabled) && !looksLikeWholeTicketCard(cur)) {
         return cur;
       }
     }
     return null;
   }
 
-  function collectYesArrivedCandidates(root) {
+  function collectYesArrivedCandidates(root, opts) {
     const scope = root || document;
+    const includeDisabled = Boolean(opts && opts.includeDisabled);
     const skipTags = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'PATH', 'INPUT', 'TEXTAREA', 'SELECT']);
     const all = Array.from(scope.querySelectorAll('*'));
     const seen = new Set();
@@ -4243,7 +4323,7 @@
       if (encLabel && encLabel.querySelector('input[type="checkbox"], input[type="radio"]')) continue;
       if (el.closest('.MuiSnackbar-root, #toast')) continue;
 
-      const clickable = findClosestClickableArrivalEl(el);
+      const clickable = findClosestClickableArrivalEl(el, includeDisabled);
       if (clickable && isDisplayedInDom(clickable) && !seen.has(clickable)) {
         seen.add(clickable);
         candidates.push(clickable);
@@ -4262,7 +4342,7 @@
         for (let i = 0; i < objs.length; i++) {
           const o = objs[i];
           if (!o || typeof o !== 'object') continue;
-          const rawId = o.missionId ?? o.taskId ?? o.ticketId ?? o.id;
+          const rawId = o.ticketId ?? o.tripId ?? o.requestId;
           if (rawId !== undefined && rawId !== null && /^\d{3,12}$/.test(String(rawId).trim())) {
             return String(rawId).trim();
           }
@@ -4286,7 +4366,7 @@
       if (linkId) return linkId;
     }
     const txt = String(card.innerText || card.textContent || '');
-    const idM = txt.match(/מס['״]?\s*נסיעה\s*[-–:]?\s*(\d{3,12})/) || txt.match(/נסיעה\s*#?\s*(\d{3,12})/);
+    const idM = txt.match(/מס['\u05F3״]?\s*נסיעה\s*[-–:]?\s*(\d{3,12})/) || txt.match(/נסיעה\s*#?\s*(\d{3,12})/);
     if (idM) return idM[1];
     return extractFiberTicketId(card) || (btn ? extractFiberTicketId(btn) : '');
   }
@@ -4370,8 +4450,8 @@
     return { matched: score >= 25, wrongId: false, score };
   }
 
-  function findYesArrivedCandidate(targetInfo) {
-    const candidates = collectYesArrivedCandidates(document);
+  function findYesArrivedCandidate(targetInfo, opts) {
+    const candidates = collectYesArrivedCandidates(document, opts);
     if (candidates.length === 0) {
       return { btn: null, reason: 'not_found', candidatesCount: 0 };
     }
@@ -4386,7 +4466,7 @@
             route: trip.route || '',
             plate: trip.plate || '',
             ticketUrl: trip.ticketUrl || '',
-            strict: true
+            strict: false
           };
         }
       } catch (_) {}
@@ -4432,6 +4512,10 @@
       return { btn: matches[0].btn, reason: 'ok', candidatesCount: candidates.length };
     }
 
+    if (!strict) {
+      return { btn: candidates[0], reason: 'ok', candidatesCount: candidates.length };
+    }
+
     // Never pick a different / ambiguous ticket when multiple active tickets exist
     const allWrongId = scored.every(s => s.wrongId);
     return { btn: null, reason: allWrongId ? 'wrong_ticket' : 'ambiguous', candidatesCount: candidates.length };
@@ -4445,7 +4529,7 @@
     const onList = location.hash.includes('/home/requests') || (hasVisibleText('עדכונים') && !extractOpenTicketMeta().isTicketPage);
     if (!onList) return { onList: false, hasYesArrived: false, hasPending: false, route: '', ticketId: '' };
 
-    const yesBtn = findYesArrivedButton();
+    const yesBtn = findYesArrivedButton({ strict: false });
     let route = '';
     let ticketId = '';
     if (yesBtn) {
@@ -4574,8 +4658,8 @@
     if (!isTicketPage) {
       return { isTicketPage: false, isFinished: false, hasYesArrived: false, isPending: false, route: '', plate: '', startOdo: 0, ticketId: '' };
     }
-    const yesBtn = findYesArrivedButton();
-    const hasEndOdoText = /ק["״']?מ\s*(סופי|סיום)\s*[-–:]?\s*\d+/.test(txt);
+    const yesBtn = findYesArrivedButton({ strict: false });
+    const hasEndOdoText = /ק["״׳']?מ\s*(סופי|ב?סיום)\s*[-–:]?\s*\d+/.test(txt);
     const hasPendingBadge = txt.includes('מחכה לחתימה') || txt.includes('טרם נחתם') || txt.includes('בהמתנה') || (txt.includes('ממתינה לאישור') && !yesBtn && !hasEndOdoText);
     const isFinished = hasEndOdoText || (!yesBtn && !hasPendingBadge && /סיום\s*\d{1,2}:\d{2}/.test(txt));
 
@@ -4584,7 +4668,7 @@
     const titleMatch = headerEl ? headerEl.textContent.match(/נסיעה ל([^\n]+)/) : null;
     const plateMatch = txt.match(/מספר רכב\s*צ?-?\s*(\d{4,9})/);
     const odoStartMatch = txt.match(/ק"מ התחלתי\s*(\d{1,7})/);
-    const idMatch = txt.match(/מס['״]?\s*נסיעה\s*(\d{4,10})/);
+    const idMatch = txt.match(/מס['\u05F3״]?\s*נסיעה\s*[-–:]?\s*(\d{4,10})/);
     const hashId = extractTicketIdFromUrl(location.hash);
 
     return {
@@ -4729,6 +4813,7 @@
   const TRIP_LOW_SPEED_STANDSTILL_FIXES = 3;
   const TRIP_MAX_SEGMENT_METERS = 1500;
   const TRIP_MAX_SPEED_MPS = 55;
+  const TRIP_REANCHOR_REJECTED_FIXES = 3;
 
   function haversineMeters(lat1, lon1, lat2, lon2) {
     const R = 6371000;
@@ -4755,21 +4840,37 @@
     }
 
     const hasSpeed = typeof fix.speed === 'number' && Number.isFinite(fix.speed) && fix.speed >= 0;
-    if (hasSpeed && fix.speed < TRIP_LOW_SPEED_THRESHOLD_MPS) {
-      bt.lowSpeedStreak = Number(bt.lowSpeedStreak || 0) + 1;
-    } else {
-      bt.lowSpeedStreak = 0;
-    }
-
     const fixTimeMs = (typeof fix.timestamp === 'number' && Number.isFinite(fix.timestamp) && fix.timestamp > 0)
       ? fix.timestamp
       : Date.now();
 
     if (bt.lastLat == null || bt.lastLng == null) {
+      if (hasSpeed) {
+        bt.lowSpeedStreak = fix.speed < TRIP_LOW_SPEED_THRESHOLD_MPS ? Number(bt.lowSpeedStreak || 0) + 1 : 0;
+      }
       bt.lastLat = lat;
       bt.lastLng = lng;
       bt.lastFixTimeMs = fixTimeMs;
+      bt.consecutiveRejectedDist = 0;
       return 0;
+    }
+
+    const dist = haversineMeters(bt.lastLat, bt.lastLng, lat, lng);
+    const hasPrevTime = typeof bt.lastFixTimeMs === 'number' && Number.isFinite(bt.lastFixTimeMs) && bt.lastFixTimeMs > 0;
+    const rawDtSec = hasPrevTime ? (fixTimeMs - bt.lastFixTimeMs) / 1000 : null;
+    const dtSec = hasPrevTime ? Math.max(1, rawDtSec) : null;
+
+    // Missing speed (null/NaN/negative) is treated as unknown; fall back to computed dist/time speed and never reset streak on unknown
+    const effectiveSpeed = hasSpeed
+      ? fix.speed
+      : (rawDtSec !== null && rawDtSec > 0 ? dist / rawDtSec : null);
+
+    if (effectiveSpeed !== null) {
+      if (effectiveSpeed < TRIP_LOW_SPEED_THRESHOLD_MPS) {
+        bt.lowSpeedStreak = Number(bt.lowSpeedStreak || 0) + 1;
+      } else {
+        bt.lowSpeedStreak = 0;
+      }
     }
 
     if (bt.lowSpeedStreak >= TRIP_LOW_SPEED_STANDSTILL_FIXES) {
@@ -4777,13 +4878,18 @@
       return 0;
     }
 
-    const dist = haversineMeters(bt.lastLat, bt.lastLng, lat, lng);
-    const hasPrevTime = typeof bt.lastFixTimeMs === 'number' && Number.isFinite(bt.lastFixTimeMs) && bt.lastFixTimeMs > 0;
-    const dtSec = hasPrevTime ? Math.max(1, (fixTimeMs - bt.lastFixTimeMs) / 1000) : null;
-
     if (dist > TRIP_MAX_SEGMENT_METERS || (dtSec !== null && (dist / dtSec) > TRIP_MAX_SPEED_MPS)) {
+      bt.consecutiveRejectedDist = Number(bt.consecutiveRejectedDist || 0) + 1;
+      const plausibleGapOverLimit = dist > TRIP_MAX_SEGMENT_METERS && dtSec !== null && (dist / dtSec) <= TRIP_MAX_SPEED_MPS;
+      if (plausibleGapOverLimit || bt.consecutiveRejectedDist >= TRIP_REANCHOR_REJECTED_FIXES) {
+        bt.lastLat = lat;
+        bt.lastLng = lng;
+        bt.lastFixTimeMs = fixTimeMs;
+        bt.consecutiveRejectedDist = 0;
+      }
       return 0;
     }
+    bt.consecutiveRejectedDist = 0;
 
     const stationaryFloor = Math.max(TRIP_MIN_STATIONARY_METERS, accuracy);
     if (dist < stationaryFloor) {
@@ -4796,7 +4902,7 @@
     bt.lastLat = lat;
     bt.lastLng = lng;
     bt.lastFixTimeMs = fixTimeMs;
-    if (dist >= 50 || (hasSpeed && fix.speed >= 2.5)) {
+    if (dist >= 50 || (effectiveSpeed !== null && effectiveSpeed >= 2.5)) {
       bt.lastMoveMs = Date.now();
       bt.idleAlertShown = false;
     }
@@ -5021,12 +5127,10 @@
   function isEndKmLabelText(txt) {
     const clean = String(txt || '').replace(/\s+/g, ' ').trim();
     if (!clean) return false;
-    return (
-      /ק["״׳']?מ\s*(סיום|סופי)/.test(clean) ||
-      /קילומטראז['״׳']?\s*(סיום|סופי)?/.test(clean) ||
-      /מד\s*(אוץ|מרחק|ק["״׳']?מ)/.test(clean) ||
-      /^ק["״׳']?מ(\s*\*?)?$/.test(clean)
-    );
+    if (/התחל|תחילת|פתיחה/.test(clean)) return false;
+    const hasKmTerm = /(?:ק["״׳']?מ|קילומטראז['״׳']?|מד\s*(?:אוץ|מרחק|ק["״׳']?מ))/.test(clean);
+    const hasEndQualifier = /(?:^|[\s\-–—:])(?:ב?סיום(?:\s+נסיעה)?|סופי)(?:$|[\s\-–—:*?!.,])/.test(clean);
+    return hasKmTerm && hasEndQualifier;
   }
 
   function isTimeOrDateLabelText(txt) {
@@ -5173,13 +5277,23 @@
     const cards = rawCards.filter(c => !rawCards.some(other => other !== c && other.contains(c) && other.getBoundingClientRect().height <= 560));
     if (cards.length === 0) return null;
 
-    const scored = cards.map(card => ({ card, ...scoreCardMatch(card, targetInfo) }));
-    const matches = scored.filter(s => s.matched && !s.wrongId).sort((a, b) => b.score - a.score);
-    if (matches.length === 1) return matches[0].card;
-    if (matches.length > 1 && matches[0].score > matches[1].score) return matches[0].card;
+    const hasTargetCriteria = Boolean(
+      targetInfo &&
+      (targetInfo.ticketId || extractTicketIdFromUrl(targetInfo.ticketUrl) || extractRouteTokens(targetInfo.route).length > 0 || targetInfo.plate)
+    );
 
-    if (targetInfo && targetInfo.strict) return null;
-    const activeCards = cards.filter(c => (c.textContent || '').includes('בנסיעה') && !scoreCardMatch(c, targetInfo).wrongId);
+    if (hasTargetCriteria) {
+      const scored = cards.map(card => ({ card, ...scoreCardMatch(card, targetInfo) }));
+      const matches = scored.filter(s => s.matched && !s.wrongId).sort((a, b) => b.score - a.score);
+      if (matches.length === 1) return matches[0].card;
+      if (matches.length > 1 && matches[0].score > matches[1].score) return matches[0].card;
+      if (targetInfo && targetInfo.strict) return null;
+    }
+
+    const activeCards = cards.filter(c => {
+      const isActive = (c.textContent || '').includes('בנסיעה') || collectYesArrivedCandidates(c, { includeDisabled: true }).length > 0;
+      return isActive && !scoreCardMatch(c, targetInfo).wrongId;
+    });
     return activeCards.length === 1 ? activeCards[0] : null;
   }
 
@@ -5233,22 +5347,34 @@
 
     const meta = extractOpenTicketMeta();
     if (meta.isTicketPage) {
+      // Never claim success if any arrival button (even disabled) is still visible
+      const stillHasYes = collectYesArrivedCandidates(document, { includeDisabled: true }).length > 0;
+      if (stillHasYes) return false;
       if (meta.isFinished) return true;
-      const stillHasYes = Boolean(findYesArrivedCandidate(targetInfo).btn);
-      return !stillHasYes && !meta.isPending;
+      return !meta.isPending;
     }
 
     const listState = detectRequestsListTicketState();
     if (listState.onList) {
-      if (findYesArrivedCandidate(targetInfo).btn) return false;
+      const hasTargetCriteria = Boolean(
+        targetInfo &&
+        (targetInfo.ticketId || extractTicketIdFromUrl(targetInfo.ticketUrl) || extractRouteTokens(targetInfo.route).length > 0 || targetInfo.plate)
+      );
+      if (findYesArrivedCandidate(targetInfo, { includeDisabled: true }).btn) return false;
+      if (!hasTargetCriteria && collectYesArrivedCandidates(document, { includeDisabled: true }).length > 0) return false;
       const card = findMatchingTicketCardOnList(targetInfo);
-      if (!card) return true;
-      if (collectYesArrivedCandidates(card).length > 0) return false;
+      if (!card) return !listState.hasPending || hasTargetCriteria;
+      if (collectYesArrivedCandidates(card, { includeDisabled: true }).length > 0) return false;
       const cardTxt = String(card.innerText || card.textContent || '');
-      return /הסתיימה|הושלמה|נסגרה|סגור|סגורה|ק["״׳']?מ\s*(סופי|סיום)/.test(cardTxt) || !cardTxt.includes('בנסיעה');
+      if (/בהמתנה|מחכה לחתימה|ממתינה לאישור/.test(cardTxt)) return false;
+      return /הסתיימה|הושלמה|נסגרה|סגור|סגורה|ק["״׳']?מ\s*(סופי|ב?סיום)/.test(cardTxt) || !cardTxt.includes('בנסיעה');
     }
 
-    return Boolean(hashBeforeConfirm && location.hash !== hashBeforeConfirm && !findYesArrivedCandidate(targetInfo).btn);
+    return Boolean(
+      hashBeforeConfirm &&
+      location.hash !== hashBeforeConfirm &&
+      collectYesArrivedCandidates(document, { includeDisabled: true }).length === 0
+    );
   }
 
   async function executeQuickCloseOnPage(endOdo, targetUrl, opts) {
@@ -5331,16 +5457,9 @@
       const usedFiberClick = Boolean(getReactOnClick(yesBtn));
       safeReactClick(yesBtn);
 
-      let endDialog = null;
-      if (usedFiberClick) {
-        const firstSlice = Math.min(1500, dialogTimeoutMs);
-        endDialog = await waitForCondition(findEndTripDialog, firstSlice, 140);
-        if (!endDialog && yesBtn.isConnected) {
-          robustClick(yesBtn);
-          const remaining = Math.max(200, dialogTimeoutMs - firstSlice);
-          endDialog = await waitForCondition(findEndTripDialog, remaining, 140);
-        }
-      } else {
+      let endDialog = await waitForCondition(findEndTripDialog, dialogTimeoutMs, 140);
+      if (!endDialog && usedFiberClick && yesBtn.isConnected && !isButtonDisabled(yesBtn)) {
+        robustClick(yesBtn);
         endDialog = await waitForCondition(findEndTripDialog, dialogTimeoutMs, 140);
       }
 
@@ -5362,12 +5481,18 @@
       setNativeInputValue(endInput, cleanEnd);
       await delay(120);
       if (String(endInput.value || '').replace(/\D/g, '') !== cleanEnd) {
+        setNativeInputValue(endInput, cleanEnd);
         const rpIn = getReactProps(endInput);
         if (rpIn && typeof rpIn.onChange === 'function') {
           try { rpIn.onChange({ target: endInput, currentTarget: endInput }); } catch (_) {}
         }
-        setNativeInputValue(endInput, cleanEnd);
       }
+      try {
+        endInput.dispatchEvent(typeof FocusEvent === 'function' ? new FocusEvent('blur', { bubbles: false }) : new Event('blur'));
+      } catch (_) {}
+      try {
+        endInput.dispatchEvent(typeof FocusEvent === 'function' ? new FocusEvent('focusout', { bubbles: true }) : new Event('focusout', { bubbles: true }));
+      } catch (_) {}
       await delay(150);
 
       const dlgNow = findEndTripDialog() || endDialog;
@@ -5386,7 +5511,7 @@
         if (!becameEnabled) {
           const valErr = extractDialogValidationError(findEndTripDialog() || dlgNow);
           if (valErr) {
-            showToast(`לא ניתן לסיים נסיעה: ${valErr}`);
+            showToast(`לא ניתן לסיים נסיעה: ${maskIdRunsInText(valErr)}`);
           } else {
             showToast('כפתור "סיום נסיעה" נותר מושבת — בדוק את ק"מ הסיום בחלון');
           }
@@ -5395,31 +5520,38 @@
       }
 
       const hashBeforeConfirm = location.hash;
+      const usedConfirmFiberClick = Boolean(getReactOnClick(confirmCloseBtn));
       safeReactClick(confirmCloseBtn);
 
-      const verifyStart = Date.now();
-      let closureResult = null;
-      while (Date.now() - verifyStart < closeVerifyTimeoutMs) {
-        if (isTicketVerifiedClosed(targetInfo, hashBeforeConfirm)) {
-          closureResult = { ok: true };
-          break;
-        }
-        const openDlg = findEndTripDialog();
-        if (openDlg && Date.now() - verifyStart >= 450) {
-          const errText = extractDialogValidationError(openDlg);
-          if (errText) {
-            closureResult = { ok: false, error: errText };
-            break;
+      const waitForClosure = async (timeoutMs) => {
+        const start = Date.now();
+        while (Date.now() - start < timeoutMs) {
+          if (isTicketVerifiedClosed(targetInfo, hashBeforeConfirm)) {
+            return { ok: true };
           }
+          const openDlg = findEndTripDialog();
+          if (openDlg && Date.now() - start >= 450) {
+            const errText = extractDialogValidationError(openDlg);
+            if (errText) {
+              return { ok: false, error: errText };
+            }
+          }
+          await delay(150);
         }
-        await delay(150);
+        return null;
+      };
+
+      let closureResult = await waitForClosure(closeVerifyTimeoutMs);
+      if (!closureResult && usedConfirmFiberClick && confirmCloseBtn.isConnected && !isButtonDisabled(confirmCloseBtn) && findEndTripDialog()) {
+        robustClick(confirmCloseBtn);
+        closureResult = await waitForClosure(closeVerifyTimeoutMs);
       }
 
       if (!closureResult || !closureResult.ok) {
         const openDlg = findEndTripDialog();
         const errText = (closureResult && closureResult.error) || (openDlg ? extractDialogValidationError(openDlg) : '');
         if (errText) {
-          showToast(`לא ניתן לסיים נסיעה: ${errText}`);
+          showToast(`לא ניתן לסיים נסיעה: ${maskIdRunsInText(errText)}`);
         } else if (openDlg) {
           const btnStill = findExactFinishTripButton(openDlg);
           if (btnStill && isButtonDisabled(btnStill)) {
@@ -5707,7 +5839,7 @@
       setSignWatchState({ active: false });
     }
 
-    const yesArrivedOnPage = Boolean(findYesArrivedButton());
+    const yesArrivedOnPage = Boolean(findYesArrivedButton({ strict: false }));
 
     if ((meta.isTicketPage && !meta.isFinished && meta.hasYesArrived) || (watch.active && yesArrivedOnPage)) {
       if (watch.active || !trip.active) {
@@ -5906,10 +6038,14 @@
     }
   }
 
-  function wireAutocomplete({ inputEl, listEl, clearEl, rowEl, clearOnTap = false, getItems, onSelect, onInputRaw, maxItems = 15 }) {
+  function wireAutocomplete({ inputEl, listEl, clearEl, rowEl, clearOnTap = false, getItems, onSelect, onInputRaw, getCommittedSnapshot, onRestore, isCommitted, maxItems = 15 }) {
     if (!inputEl || !listEl) return;
     let visibleItems = [];
     let hasCommittedValue = Boolean(clearOnTap && inputEl.value && inputEl.value.trim().length > 0);
+    let lastCommittedDisplay = hasCommittedValue ? inputEl.value : '';
+    let lastCommittedSnapshot = (hasCommittedValue && typeof getCommittedSnapshot === 'function')
+      ? getCommittedSnapshot()
+      : null;
 
     const syncClearBtn = () => {
       if (clearEl) clearEl.classList.toggle('show', Boolean(inputEl.value && inputEl.value.length > 0));
@@ -5958,6 +6094,12 @@
     };
 
     const clearAndOpen = () => {
+      if (clearOnTap && hasCommittedValue && inputEl.value && inputEl.value.trim().length > 0) {
+        lastCommittedDisplay = inputEl.value;
+        if (typeof getCommittedSnapshot === 'function') {
+          lastCommittedSnapshot = getCommittedSnapshot();
+        }
+      }
       inputEl.value = '';
       hasCommittedValue = false;
       syncClearBtn();
@@ -5977,6 +6119,12 @@
       listEl.classList.remove('open');
       syncClearBtn();
       onSelect && onSelect(chosen);
+      if (clearOnTap && hasCommittedValue) {
+        lastCommittedDisplay = inputEl.value;
+        if (typeof getCommittedSnapshot === 'function') {
+          lastCommittedSnapshot = getCommittedSnapshot();
+        }
+      }
     };
 
     listEl.addEventListener('pointerdown', e => {
@@ -6028,7 +6176,26 @@
 
     inputEl.addEventListener('blur', () => {
       if (clearOnTap) {
-        hasCommittedValue = Boolean(inputEl.value && inputEl.value.trim().length > 0);
+        const curTrim = String(inputEl.value || '').trim();
+        const committedNow = curTrim.length > 0 && (typeof isCommitted === 'function' ? Boolean(isCommitted()) : true);
+        if (committedNow) {
+          hasCommittedValue = true;
+          lastCommittedDisplay = inputEl.value;
+          if (typeof getCommittedSnapshot === 'function') {
+            lastCommittedSnapshot = getCommittedSnapshot();
+          }
+        } else if (lastCommittedDisplay) {
+          inputEl.value = lastCommittedDisplay;
+          hasCommittedValue = true;
+          if (typeof onRestore === 'function') {
+            onRestore(lastCommittedSnapshot);
+          }
+          syncClearBtn();
+        } else {
+          inputEl.value = '';
+          hasCommittedValue = false;
+          syncClearBtn();
+        }
       }
       setTimeout(() => listEl.classList.remove('open'), 160);
     });
@@ -6262,15 +6429,16 @@
       const livePeople = getSortedPeople();
       const canonicalPref = normalizeTeamRole(preferredRole);
       const items = livePeople.map(p => {
-        const normRole = normalizeTeamRole(p.role) || p.role || '';
+        const teamRole = normalizeTeamRole(p.role) || '';
+        const searchRole = teamRole || p.role || '';
         return {
           value: p.id,
           label: `${p.name} (${p.id})`,
           displayValue: `${p.name} (${p.id})`,
-          searchText: `${p.name} ${p.id} ${normRole}`,
+          searchText: `${p.name} ${p.id} ${searchRole}`,
           isRecent: p.isRecent,
-          isRoleMatch: Boolean(canonicalPref && normRole === canonicalPref),
-          badge: normRole || (p.isRecent ? formatRelativeDay(p.recentTs) : '')
+          isRoleMatch: Boolean(canonicalPref && teamRole === canonicalPref),
+          badge: teamRole || (p.isRecent ? formatRelativeDay(p.recentTs) : (p.role || ''))
         };
       });
       const digits = String(raw || '').replace(/\D/g, '');
@@ -6429,6 +6597,20 @@
       rowEl: shadow.getElementById('ext-veh-row'),
       clearOnTap: true,
       getItems: buildVehicleItems,
+      getCommittedSnapshot: () => ({
+        plate: extState.selectedVehiclePlate || '',
+        nick: extState.newVehicleNickname || '',
+        pendingPlate: extState.pendingNicknamePlate || ''
+      }),
+      isCommitted: () => Boolean(extState.selectedVehiclePlate && String(extState.selectedVehiclePlate).replace(/\D/g, '').length >= 4),
+      onRestore: snap => {
+        if (!snap) return;
+        extState.selectedVehiclePlate = snap.plate || '';
+        extState.newVehicleNickname = snap.nick || '';
+        extState.pendingNicknamePlate = snap.pendingPlate || '';
+        if (vehNickInput) vehNickInput.value = snap.nick || '';
+        syncVehNickVisibility(snap.plate || '');
+      },
       onInputRaw: raw => {
         const parsed = parseVehicleInput(raw);
         if (parsed.plate.length >= 4) {
@@ -6460,6 +6642,8 @@
           syncVehNickVisibility('');
           return;
         }
+        const plateDigits = String(item.value || '').replace(/\D/g, '');
+        if (plateDigits.length >= 9) return;
         const effectiveNick = String(item.nickname || (item.isNewVehicle ? extState.newVehicleNickname : '') || '').trim();
         const added = ensureVehicleSaved(item.value, effectiveNick);
         extState.selectedVehiclePlate = item.value;
@@ -6472,7 +6656,7 @@
           extState.newVehicleNickname = '';
         }
         if (added || item.isNewVehicle) {
-          const toastLabel = effectiveNick ? `${effectiveNick} (${item.value})` : item.value;
+          const toastLabel = maskIdRunsInText(effectiveNick ? `${effectiveNick} (${item.value})` : item.value);
           showToast(`רכב ${toastLabel} נשמר ב"רכבים שמורים" ✓`);
         }
         render();
@@ -6504,6 +6688,28 @@
         rowEl: shadow.getElementById(rowId),
         clearOnTap: true,
         getItems: raw => buildPeopleItems(raw, roleLabel),
+        getCommittedSnapshot: () => ({
+          id: extState[idKey] || '',
+          custom: extState[customKey] || ''
+        }),
+        isCommitted: () => {
+          const activeId = extState[idKey] === NEW_ID_VAL ? extState[customKey] : extState[idKey];
+          return String(activeId || '').replace(/\D/g, '').length === 9;
+        },
+        onRestore: snap => {
+          if (!snap) return;
+          extState[idKey] = snap.id || '';
+          extState[customKey] = snap.custom || '';
+          const restoredId = snap.id === NEW_ID_VAL ? snap.custom : snap.id;
+          if (restoredId && String(restoredId).replace(/\D/g, '').length === 9) {
+            const existing = (appData.people || []).find(p => p && p.id === restoredId);
+            if (!existing || isPlaceholderPersonName(existing)) {
+              registerPersonIdForAutoName(restoredId, roleKey, roleLabel);
+            } else {
+              clearPendingNameLookupForRole(roleKey);
+            }
+          }
+        },
         onInputRaw: raw => {
           const digits = String(raw || '').replace(/\D/g, '').slice(0, 9);
           if (digits.length === 9) {
@@ -6521,7 +6727,7 @@
               extState[customKey] = digits;
               registerPersonIdForAutoName(digits, roleKey, roleLabel);
             }
-          } else if (!String(raw || '').trim()) {
+          } else {
             extState[idKey] = '';
             extState[customKey] = '';
             clearPendingNameLookupForRole(roleKey);
@@ -6691,7 +6897,7 @@
       } else {
         watchEl.textContent = watch.active
           ? `⏳ פעיל — מרענן את הדף בעוד ${signWatchCountdown} שניות`
-          : (findYesArrivedButton() ? '✅ זוהה "כן, הגעתי" — כולם חתמו!' : 'כבוי');
+          : (findYesArrivedButton({ strict: false }) ? '✅ זוהה "כן, הגעתי" — כולם חתמו!' : 'כבוי');
       }
     }
   }
@@ -6712,7 +6918,7 @@
     const route = trip.route || meta.route || listState.route || (extState.quickOrigin && extState.quickDest ? `${extState.quickOrigin} ◄ ${extState.quickDest}` : 'כרטיס עבודה');
     const watchInitialTxt = nativeWatch.active
       ? `⏳ בודק ברקע כל 15 שנ'${nativeWatch.totalCount > 0 ? ` (${nativeWatch.signedCount}/${nativeWatch.totalCount} חתמו)` : ''} • פעיל גם במסך נעול`
-      : (watch.active ? `⏳ פעיל — מרענן את הדף בעוד ${signWatchCountdown} שניות` : (findYesArrivedButton() ? '✅ זוהה "כן, הגעתי" — כולם חתמו!' : 'כבוי'));
+      : (watch.active ? `⏳ פעיל — מרענן את הדף בעוד ${signWatchCountdown} שניות` : (findYesArrivedButton({ strict: false }) ? '✅ זוהה "כן, הגעתי" — כולם חתמו!' : 'כבוי'));
 
     bodyEl.innerHTML = `
       ${needsPerms ? `
@@ -7134,11 +7340,11 @@
           readOnly: Boolean(el.readOnly),
           disabled: Boolean(el.disabled),
           vis: isVisible(el),
-          cls: String(el.className || '').slice(0, 60),
-          lbl: getAccessibleLabel(el).slice(0, 50),
-          txt: String(el.value || el.textContent || '').trim().replace(/\b\d{9}\b/g, m => maskIdNumber(m)).slice(0, 35)
+          cls: maskIdsInDiagText(String(el.className || '')).slice(0, 60),
+          lbl: maskIdsInDiagText(getAccessibleLabel(el)).slice(0, 50),
+          txt: maskIdsInDiagText(String(el.value || el.textContent || '').trim()).slice(0, 35)
         }));
-      const report = JSON.stringify({ v: SCRIPT_VERSION, url: location.href, step: detectCurrentPageStep(), els }, null, 2);
+      const report = maskIdsInDiagText(JSON.stringify({ v: SCRIPT_VERSION, url: maskIdsInDiagText(location.href), step: detectCurrentPageStep(), els }, null, 2));
       await copyToClipboard(report, 'העתק דוח אבחון:');
       showToast('דוח אבחון הדף הועתק ללוח ✓');
     });
@@ -7177,10 +7383,10 @@
       const btns = Array.from(document.querySelectorAll('button, [role="button"], a'))
         .filter(b => !b.closest('#sb-qf-host') && isVisible(b))
         .slice(0, 25)
-        .map(b => b.textContent.trim().slice(0, 40));
-      const diag = JSON.stringify({
+        .map(b => maskIdsInDiagText(b.textContent.trim()).slice(0, 40));
+      const diag = maskIdsInDiagText(JSON.stringify({
         v: SCRIPT_VERSION,
-        url: sanitizeUrlForLog(location.href) + (location.hash || ''),
+        url: maskIdsInDiagText(sanitizeUrlForLog(location.href) + (location.hash || '')),
         meta: {
           isTicketPage: meta.isTicketPage,
           isFinished: meta.isFinished,
@@ -7208,7 +7414,7 @@
         phoneCacheCount: Object.keys(window.__SB_QF_PHONE_CACHE__ || {}).length,
         apiSchemas: window.__SB_QF_API_LOG__ || [],
         blockedWrites: window.__SB_QF_BLOCKED_LOG__ || []
-      }, null, 2);
+      }, null, 2));
       await copyToClipboard(diag, 'העתק מבנה API וכרטיס:');
       showToast('מבנה ה-API והכרטיס (ללא פרטים אישיים) הועתק ללוח ✓');
     });

@@ -304,6 +304,7 @@ function createHarness() {
       el.dispatchEvent(new sandbox.Event('change', { bubbles: true }));
       return true;
     },
+    location: { hash: '', href: 'https://smartbase.digital.idf.il/' },
     waitForCondition: (predicateFn, timeoutMs = 3500, intervalMs = 20) => {
       return new Promise(resolve => {
         const start = Date.now();
@@ -328,10 +329,12 @@ function createHarness() {
     this.exports = {
       OFFICIAL_ROLE_DEFS,
       maskIdNumber,
+      maskIdsInDiagText,
       normalizeTeamRole,
       sanitizeResolvedPersonName,
       isPlaceholderPersonName,
       isValidResolvedPersonName,
+      extractOfficialIdFromObj,
       upsertSavedPersonFullName,
       findOfficialRoleCard,
       findOfficialIdInput,
@@ -356,6 +359,7 @@ function createHarness() {
   return {
     api: sandbox.exports,
     rootDoc,
+    location: sandbox.location,
     appData,
     toasts,
     traces,
@@ -628,9 +632,22 @@ async function runTests() {
     const p1 = h.appData.people.find(p => p.id === '244444444');
     const p2 = h.appData.people.find(p => p.id === '255555555');
     assert.deepStrictEqual(plain(p1), { id: '244444444', name: 'עידן ביטון', role: 'נהג' }, 'Legacy placeholder upgraded cleanly');
-    assert.deepStrictEqual(plain(p2), { id: '255555555', name: 'אלון דוד', role: 'מפקד משימה' }, 'Legacy real name preserved, role normalized, extra fields stripped');
+    assert.deepStrictEqual(
+      plain(p2),
+      { name: 'אלון דוד', id: '255555555', role: 'צוות', phone: '0501112222', needsName: false },
+      'C5: Existing manually added entry preserves role and extra fields without overwriting or stripping'
+    );
 
-    console.log('PASS: Test 5 - Legacy localStorage backward compatibility');
+    // C5: Missing role on existing entry IS filled without stripping other fields
+    h.appData.people.push({ id: '255555666', name: 'דן מור', role: '', note: 'ידני' });
+    h.api.upsertSavedPersonFullName('255555666', 'שם אחר', 'נהג');
+    assert.deepStrictEqual(
+      plain(h.appData.people.find(p => p.id === '255555666')),
+      { id: '255555666', name: 'דן מור', role: 'נהג', note: 'ידני' },
+      'C5: Missing role filled while preserving existing real name and custom fields'
+    );
+
+    console.log('PASS: Test 5 - Legacy localStorage backward compatibility & C5 preserve manual entries');
   }
 
   // -------------------------------------------------------------------------
@@ -688,7 +705,139 @@ async function runTests() {
     console.log('PASS: Test 7 - Role search box matching by partial name or ID');
   }
 
-  console.log('\nAll 7 Task 3 tests passed.');
+  // -------------------------------------------------------------------------
+  // Test 8 (C1): pendingNameLookup cleared on failure/timeout, ID change, and ticket change
+  // -------------------------------------------------------------------------
+  {
+    const h = createHarness();
+    const ui = buildStep2RoleCards(h.rootDoc);
+
+    // 8a: Timeout/failure clears pendingNameLookup
+    const resFail = await h.api.fillAndVerifyOfficialRole(1, '299999001', 60);
+    assert.strictEqual(resFail.resolved, false);
+    assert.strictEqual(h.appData.pendingNameLookup.driver, undefined, 'C1: pendingNameLookup cleared on timeout');
+
+    // 8b: Name only binds to the ID currently in that field; changed ID clears stale pending lookup
+    h.api.registerPersonIdForAutoName('299999002', 'driver', 'נהג');
+    ui.drvInput.value = '299999003';
+    ui.drvResolved.textContent = '✓ זוהה ב-SmartBase: איתי כהן';
+    ui.drvResolved.style.display = 'block';
+    assert.strictEqual(h.api.resolveOfficialNameNow(1, '299999002'), '', 'C1: Must not bind name when field holds different ID');
+    const domOfficials = h.api.extractStep2ResolvedOfficialsFromDom();
+    assert.strictEqual(h.appData.pendingNameLookup.driver, undefined, 'C1: Stale pendingNameLookup cleared when field ID differs');
+    assert.strictEqual(domOfficials.some(o => o.id === '299999002'), false, 'C1: Old ID not bound to new field name');
+    assert.strictEqual(domOfficials.some(o => o.id === '299999003' && o.name === 'איתי כהן'), true);
+
+    // 8c: Ticket change clears stale pendingNameLookup
+    h.resetDoc();
+    h.location.hash = '#/task/1001';
+    h.api.registerPersonIdForAutoName('299999004', 'disp', 'מפקד משלח');
+    assert.strictEqual(h.appData.pendingNameLookup.disp, '299999004');
+
+    // Navigate to a different ticket (#/task/1002)
+    h.location.hash = '#/task/1002';
+    const ticketWrap = new MockElement('DIV');
+    ticketWrap.appendChild(new MockElement('H2', {}, 'צוות משימה'));
+    const crewRow = new MockElement('DIV');
+    crewRow.appendChild(new MockElement('DIV', {}, 'אורן שמש'));
+    crewRow.appendChild(new MockElement('DIV', {}, 'מפקד משלח'));
+    ticketWrap.appendChild(crewRow);
+    h.rootDoc.appendChild(ticketWrap);
+
+    h.api.learnNamesFromSmartBaseState();
+    assert.strictEqual(h.appData.pendingNameLookup.disp, undefined, 'C1: pendingNameLookup cleared on ticket change');
+    assert.strictEqual(h.appData.people.some(p => p.id === '299999004'), false, 'C1: Name from ticket 1002 not bound to pending ID from ticket 1001');
+
+    console.log('PASS: Test 8 - C1 pendingNameLookup cleared on failure/timeout, ID change, and ticket change');
+  }
+
+  // -------------------------------------------------------------------------
+  // Test 9 (C2): Whole-word invalid phrase anchoring (האני, ראני accepted) + MUI helper/error exclusion
+  // -------------------------------------------------------------------------
+  {
+    const h = createHarness();
+    assert.strictEqual(h.api.isValidResolvedPersonName('האני כהן'), true, 'C2: האני must be accepted');
+    assert.strictEqual(h.api.isValidResolvedPersonName('ראני חאג'), true, 'C2: ראני must be accepted');
+    assert.strictEqual(h.api.isValidResolvedPersonName('אני נהג'), false, 'C2: standalone אני rejected');
+    assert.strictEqual(h.api.isValidResolvedPersonName('בחירת נהג'), false, 'C2: בחירת rejected');
+    assert.strictEqual(h.api.isValidResolvedPersonName('שדה חובה'), false, 'C2: שדה חובה rejected');
+
+    // Exclude MUI FormHelperText, Mui-error, role=alert from DOM name candidates
+    const card = new MockElement('DIV');
+    card.appendChild(new MockElement('H3', {}, 'בחירת נהג'));
+    const inp = new MockElement('INPUT', { type: 'text', name: 'id' });
+    inp.value = '211111222';
+    card.appendChild(inp);
+    const helperEl = new MockElement('P', { class: 'MuiFormHelperText-root' }, 'יוסי לוי');
+    const errEl = new MockElement('SPAN', { class: 'Mui-error' }, 'דני כהן');
+    const alertEl = new MockElement('DIV', { role: 'alert' }, 'משה דוד');
+    card.appendChild(helperEl);
+    card.appendChild(errEl);
+    card.appendChild(alertEl);
+    h.rootDoc.appendChild(card);
+
+    assert.strictEqual(
+      h.api.extractResolvedNameFromRoleCard(card, inp),
+      '',
+      'C2: FormHelperText / Mui-error / role=alert excluded from name candidates'
+    );
+
+    console.log('PASS: Test 9 - C2 whole-word name validation (האני/ראני) & MUI helper/error/alert exclusion');
+  }
+
+  // -------------------------------------------------------------------------
+  // Test 10 (C3): extractOfficialIdFromObj left-pads 7-8 digit numeric IDs to 9 digits
+  // -------------------------------------------------------------------------
+  {
+    const h = createHarness();
+    assert.strictEqual(h.api.extractOfficialIdFromObj({ id: 12345678 }), '012345678', 'C3: 8-digit numeric ID padded to 9');
+    assert.strictEqual(h.api.extractOfficialIdFromObj({ tz: 1234567 }), '001234567', 'C3: 7-digit numeric ID padded to 9');
+    assert.strictEqual(h.api.extractOfficialIdFromObj({ id: '201111222' }), '201111222', 'C3: 9-digit string preserved');
+    assert.strictEqual(h.api.extractOfficialIdFromObj({ id: 12345 }), '12345', 'C3: <7 digits not padded');
+
+    console.log('PASS: Test 10 - C3 extractOfficialIdFromObj left-pads 7-8 digit numeric IDs');
+  }
+
+  // -------------------------------------------------------------------------
+  // Test 11 (C4): Diagnostic exports & aria labels mask 7-9 digit runs (also with hyphens/spaces)
+  // -------------------------------------------------------------------------
+  {
+    const h = createHarness();
+    assert.strictEqual(h.api.maskIdsInDiagText('ת"ז 123456789'), 'ת"ז ******789');
+    assert.strictEqual(h.api.maskIdsInDiagText('ID 123-456-789!'), 'ID ******789!');
+    assert.strictEqual(h.api.maskIdsInDiagText('ID 12 345 678'), 'ID *****678');
+    assert.strictEqual(h.api.maskIdsInDiagText('7-digit 1234567'), '7-digit ****567');
+    assert.strictEqual(h.api.maskIdsInDiagText('plate 123456'), 'plate 123456');
+
+    const ui = buildStep2RoleCards(h.rootDoc);
+    ui.drvInput.attrs['aria-label'] = 'נהג 201-234-567';
+    const report = JSON.stringify(h.api.inspectStep2OfficialFields());
+    assert(!report.includes('201-234-567'), 'C4: aria-label 9-digit hyphenated ID masked');
+    assert(report.includes('******567'), 'C4: aria-label retains last 3 digits');
+
+    console.log('PASS: Test 11 - C4 diag & aria-label masking for 7-9 digit runs with hyphens/spaces');
+  }
+
+  // -------------------------------------------------------------------------
+  // Test 12 (C7): extractOpenTicketCrewNamesByRole preserves hyphens inside Hebrew names (e.g. אבי-חי)
+  // -------------------------------------------------------------------------
+  {
+    const h = createHarness();
+    const ticketWrap = new MockElement('DIV');
+    ticketWrap.appendChild(new MockElement('H2', {}, 'צוות משימה'));
+    ticketWrap.appendChild(new MockElement('DIV', {}, 'אבי-חי כהן - נהג'));
+    ticketWrap.appendChild(new MockElement('DIV', {}, 'מפקד משימה: בן-ציון לוי'));
+    ticketWrap.appendChild(new MockElement('DIV', {}, 'שם המפקד משלח - אבי-חי'));
+    h.rootDoc.appendChild(ticketWrap);
+
+    const crew = h.api.extractOpenTicketCrewNamesByRole();
+    assert.strictEqual(crew['נהג'], 'אבי-חי כהן', 'C7: Hyphenated name before role preserved');
+    assert.strictEqual(crew['מפקד משימה'], 'בן-ציון לוי', 'C7: Hyphenated name after colon preserved');
+
+    console.log('PASS: Test 12 - C7 hyphenated Hebrew names (אבי-חי) preserved in crew extraction');
+  }
+
+  console.log('\nAll 12 Task 3 tests passed.');
 }
 
 runTests().catch(err => {

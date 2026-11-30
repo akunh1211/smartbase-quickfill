@@ -61,6 +61,7 @@ public class TripForegroundService extends Service implements LocationListener {
     private static final int LOW_SPEED_STANDSTILL_FIXES = 3;
     private static final float MAX_SEGMENT_METERS = 1500f;
     private static final double MAX_SPEED_MPS = 55.0;
+    private static final int REANCHOR_REJECTED_FIXES = 3;
     private static final String DEFAULT_MISSIONS_API = "https://smartbase.digital.idf.il/workcard/api/mission/getMissionsByUser";
 
     private static volatile boolean active = false;
@@ -77,6 +78,7 @@ public class TripForegroundService extends Service implements LocationListener {
     private static volatile Location lastValidLoc = null;
     private static volatile Location stationaryAnchorLoc = null;
     private static volatile int lowSpeedStreak = 0;
+    private static volatile int consecutiveRejectedDist = 0;
     private static volatile int fixesReceived = 0;
     private static volatile int fixesRejectedAccuracy = 0;
     private static volatile int fixesRejectedStationary = 0;
@@ -398,6 +400,7 @@ public class TripForegroundService extends Service implements LocationListener {
         lastValidLoc = null;
         stationaryAnchorLoc = null;
         lowSpeedStreak = 0;
+        consecutiveRejectedDist = 0;
         fixesReceived = 0;
         fixesRejectedAccuracy = 0;
         fixesRejectedStationary = 0;
@@ -800,17 +803,33 @@ public class TripForegroundService extends Service implements LocationListener {
             return;
         }
 
-        boolean hasSpeed = loc.hasSpeed() && loc.getSpeed() >= 0f;
-        if (hasSpeed && loc.getSpeed() < LOW_SPEED_THRESHOLD_MPS) {
-            lowSpeedStreak++;
-        } else {
-            lowSpeedStreak = 0;
-        }
+        boolean hasSpeed = loc.hasSpeed() && !Float.isNaN(loc.getSpeed()) && loc.getSpeed() >= 0f;
 
         if (lastValidLoc == null) {
+            if (hasSpeed) {
+                lowSpeedStreak = loc.getSpeed() < LOW_SPEED_THRESHOLD_MPS ? lowSpeedStreak + 1 : 0;
+            }
             lastValidLoc = loc;
             stationaryAnchorLoc = loc;
+            consecutiveRejectedDist = 0;
             return;
+        }
+
+        float dist = lastValidLoc.distanceTo(loc);
+        double rawDtSec = (loc.getTime() - lastValidLoc.getTime()) / 1000.0;
+        double dtSec = Math.max(1.0, rawDtSec);
+
+        // Missing speed is treated as unknown; fall back to computed dist/time speed and never reset streak on unknown
+        Double effectiveSpeed = hasSpeed
+                ? (double) loc.getSpeed()
+                : (rawDtSec > 0.0 ? (dist / rawDtSec) : null);
+
+        if (effectiveSpeed != null) {
+            if (effectiveSpeed < LOW_SPEED_THRESHOLD_MPS) {
+                lowSpeedStreak++;
+            } else {
+                lowSpeedStreak = 0;
+            }
         }
 
         if (lowSpeedStreak >= LOW_SPEED_STANDSTILL_FIXES) {
@@ -818,13 +837,17 @@ public class TripForegroundService extends Service implements LocationListener {
             return;
         }
 
-        float dist = lastValidLoc.distanceTo(loc);
-        double dtSec = Math.max(1.0, (loc.getTime() - lastValidLoc.getTime()) / 1000.0);
-
-        // Reject teleport spikes (>1.5 km jump or >200 km/h)
+        // Reject teleport spikes (>1.5 km jump or >200 km/h), but re-anchor after a plausible gap or N consecutive rejections
         if (dist > MAX_SEGMENT_METERS || (dist / dtSec) > MAX_SPEED_MPS) {
+            consecutiveRejectedDist++;
+            boolean plausibleGapOverLimit = dist > MAX_SEGMENT_METERS && (dist / dtSec) <= MAX_SPEED_MPS;
+            if (plausibleGapOverLimit || consecutiveRejectedDist >= REANCHOR_REJECTED_FIXES) {
+                lastValidLoc = loc;
+                consecutiveRejectedDist = 0;
+            }
             return;
         }
+        consecutiveRejectedDist = 0;
 
         // Reject stationary GPS jitter
         float stationaryFloor = Math.max(MIN_STATIONARY_METERS, accuracy);
@@ -840,7 +863,7 @@ public class TripForegroundService extends Service implements LocationListener {
         if (stationaryAnchorLoc == null) {
             stationaryAnchorLoc = loc;
         }
-        if (stationaryAnchorLoc.distanceTo(loc) >= 60f || (hasSpeed && loc.getSpeed() >= 2.5f)) {
+        if (stationaryAnchorLoc.distanceTo(loc) >= 60f || (effectiveSpeed != null && effectiveSpeed >= 2.5)) {
             stationaryAnchorLoc = loc;
             lastMoveMs = System.currentTimeMillis();
             if (idleAlertShown) {

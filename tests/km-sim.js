@@ -355,6 +355,90 @@ runTest('Java parity: TripForegroundService.java uses GPS-only and identical fil
   for (const field of ['fixesReceived', 'fixesRejectedAccuracy', 'fixesRejectedStationary', 'metersAdded']) {
     assert(javaSrc.includes(`obj.put("${field}"`), `getTripStateJson() must expose ${field}`);
   }
+  assert(javaSrc.includes('REANCHOR_REJECTED_FIXES'), 'Java must define REANCHOR_REJECTED_FIXES for B1');
+  assert(javaSrc.includes('consecutiveRejectedDist'), 'Java must track consecutiveRejectedDist for B1');
+  assert(javaSrc.includes('!Float.isNaN(loc.getSpeed())'), 'Java must guard against NaN speed for B2');
+  assert(javaSrc.includes('Double effectiveSpeed'), 'Java must compute effectiveSpeed fallback for B2');
+});
+
+// Test 7 (B1): Re-anchor after plausible gap > 1500m and after N consecutive rejected-by-distance fixes
+runTest('B1: Re-anchor after plausible gap or N consecutive rejected-by-distance fixes (no forever freeze)', () => {
+  // 7a: Plausible gap (e.g. 2000m tunnel over 120s = 16.7 m/s <= 55 m/s) re-anchors immediately without adding jump
+  const btGap = createFreshTrip();
+  const t0 = btGap.startTimeMs;
+  const p0 = { lat: 32.0853, lng: 34.7818 };
+  processTripLocationFix(btGap, { latitude: p0.lat, longitude: p0.lng, accuracy: 5, speed: 15, timestamp: t0 });
+
+  const pAfterTunnel = offsetLatLng(p0.lat, p0.lng, 2000, 0);
+  const addedGap = processTripLocationFix(btGap, {
+    latitude: pAfterTunnel.lat,
+    longitude: pAfterTunnel.lng,
+    accuracy: 5,
+    speed: 16,
+    timestamp: t0 + 120000
+  });
+  assert.strictEqual(addedGap, 0, 'Gap jump itself must not be added');
+  assert(Math.abs(btGap.lastLat - pAfterTunnel.lat) < 1e-6, 'Anchor must re-anchor after plausible gap > 1500m');
+
+  const pNext = offsetLatLng(pAfterTunnel.lat, pAfterTunnel.lng, 100, 0);
+  const addedNext = processTripLocationFix(btGap, {
+    latitude: pNext.lat,
+    longitude: pNext.lng,
+    accuracy: 5,
+    speed: 20,
+    timestamp: t0 + 125000
+  });
+  assert(Math.abs(addedNext - 100) < 0.3, `Expected ~100m after gap re-anchor, got ${addedNext}`);
+
+  // 7b: N=3 consecutive rejected-by-distance/speed fixes re-anchor so anchor never freezes forever
+  const btRej = createFreshTrip();
+  processTripLocationFix(btRej, { latitude: p0.lat, longitude: p0.lng, accuracy: 5, speed: 15, timestamp: t0 });
+  const pJump1 = offsetLatLng(p0.lat, p0.lng, 3000, 0);
+  const pJump2 = offsetLatLng(pJump1.lat, pJump1.lng, 50, 0);
+  const pJump3 = offsetLatLng(pJump2.lat, pJump2.lng, 50, 0);
+  const pJump4 = offsetLatLng(pJump3.lat, pJump3.lng, 100, 0);
+
+  assert.strictEqual(processTripLocationFix(btRej, { latitude: pJump1.lat, longitude: pJump1.lng, accuracy: 5, speed: 15, timestamp: t0 + 5000 }), 0);
+  assert.strictEqual(btRej.lastLat, p0.lat, '1st rejected fix keeps old anchor');
+  assert.strictEqual(processTripLocationFix(btRej, { latitude: pJump2.lat, longitude: pJump2.lng, accuracy: 5, speed: 15, timestamp: t0 + 10000 }), 0);
+  assert.strictEqual(btRej.lastLat, p0.lat, '2nd rejected fix keeps old anchor');
+  assert.strictEqual(processTripLocationFix(btRej, { latitude: pJump3.lat, longitude: pJump3.lng, accuracy: 5, speed: 15, timestamp: t0 + 15000 }), 0);
+  assert(Math.abs(btRej.lastLat - pJump3.lat) < 1e-6, '3rd consecutive rejected fix re-anchors');
+
+  const addedAfterReanchor = processTripLocationFix(btRej, { latitude: pJump4.lat, longitude: pJump4.lng, accuracy: 5, speed: 20, timestamp: t0 + 20000 });
+  assert(Math.abs(addedAfterReanchor - 100) < 0.3, `Expected ~100m after 3-fix re-anchor, got ${addedAfterReanchor}`);
+});
+
+// Test 8 (B2): Missing speed (null/NaN/negative) must not reset low-speed streak; uses computed dist/time speed
+runTest('B2: Missing speed (null/NaN/negative) uses computed speed and never resets low-speed streak', () => {
+  const bt = createFreshTrip();
+  const t0 = bt.startTimeMs;
+  const p0 = { lat: 32.0853, lng: 34.7818 };
+
+  // Fix 1: anchor with low speed -> streak = 1
+  processTripLocationFix(bt, { latitude: p0.lat, longitude: p0.lng, accuracy: 5, speed: 0.1, timestamp: t0 });
+  assert.strictEqual(bt.lowSpeedStreak, 1);
+
+  // Fix 2: speed=null, moved 1m in 5s (computed 0.2 m/s < 0.5) -> streak = 2 (NOT reset!)
+  const p1 = offsetLatLng(p0.lat, p0.lng, 1, 0);
+  processTripLocationFix(bt, { latitude: p1.lat, longitude: p1.lng, accuracy: 5, speed: null, timestamp: t0 + 5000 });
+  assert.strictEqual(bt.lowSpeedStreak, 2, 'null speed with low computed speed increments streak');
+
+  // Fix 3: speed=NaN, same timestamp as anchor (dt=0, speed truly unknown) -> streak stays 2 (NOT reset!)
+  processTripLocationFix(bt, { latitude: p1.lat, longitude: p1.lng, accuracy: 5, speed: NaN, timestamp: t0 });
+  assert.strictEqual(bt.lowSpeedStreak, 2, 'NaN speed with unknown dt must not reset streak');
+
+  // Fix 4: speed=-1 (negative), moved 2m in 10s (computed 0.2 m/s < 0.5) -> streak = 3 (standstill!)
+  const p2 = offsetLatLng(p0.lat, p0.lng, 2, 0);
+  const addedStandstill = processTripLocationFix(bt, { latitude: p2.lat, longitude: p2.lng, accuracy: 5, speed: -1, timestamp: t0 + 10000 });
+  assert.strictEqual(addedStandstill, 0);
+  assert.strictEqual(bt.lowSpeedStreak, 3, 'negative speed with low computed speed reaches standstill streak 3');
+
+  // Fix 5: speed=null, moved 100m in 10s (computed 10 m/s >= 0.5) -> resets streak and adds ~100m
+  const pDrive = offsetLatLng(p0.lat, p0.lng, 100, 0);
+  const addedDrive = processTripLocationFix(bt, { latitude: pDrive.lat, longitude: pDrive.lng, accuracy: 5, speed: null, timestamp: t0 + 20000 });
+  assert.strictEqual(bt.lowSpeedStreak, 0, 'Fast computed speed resets low-speed streak');
+  assert(Math.abs(addedDrive - 100) < 0.3, `Expected ~100m on movement without reported speed, got ${addedDrive}`);
 });
 
 console.log(`\nAll ${passed} tests passed.`);

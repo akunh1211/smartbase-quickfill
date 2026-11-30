@@ -153,6 +153,15 @@ class MockElement {
     this.dispatchEvent({ type: 'blur', target: this, preventDefault() {}, stopPropagation() {} });
   }
 
+  contains(other) {
+    let cur = other;
+    while (cur) {
+      if (cur === this) return true;
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
   addEventListener(type, fn) {
     if (!this._listeners[type]) this._listeners[type] = [];
     this._listeners[type].push(fn);
@@ -458,7 +467,7 @@ function plain(obj) {
   return JSON.parse(JSON.stringify(obj));
 }
 
-function runTests() {
+async function runTests() {
   // -------------------------------------------------------------------------
   // Test 1: Req (1) — No X clear buttons in Step 2; tap-to-clear & autocomplete
   //         for vehicle (replacing '703134' with a saved vehicle nickname) and
@@ -739,27 +748,27 @@ function runTests() {
       ]
     });
 
-    // Legacy localStorage with 5 recentVehicles must preserve all 5 in vehicles, trim recents to 3 most recent
+    // C9: Full stored history preserved on load; only 3 most recent displayed
     const appData = h.api.getAppData();
     assert.strictEqual(appData.vehicles.length, 5, 'All legacy vehicles preserved in saved list');
     assert.deepStrictEqual(
       plain(appData.recentVehicles.map(v => v.plate)),
-      ['500005', '400004', '300003'],
-      'Recents trimmed to 3 most recent on load'
+      ['500005', '400004', '300003', '200002', '100001'],
+      'C9: Full recentVehicles history preserved in storage (not truncated)'
     );
 
-    // Recording a 6th vehicle keeps max 3 with newest first
+    // Recording a 6th vehicle keeps full history with newest first
     h.api.recordVehicleUsage('600006', 'שישי');
     assert.deepStrictEqual(
       plain(h.api.getAppData().recentVehicles.map(v => v.plate)),
-      ['600006', '500005', '400004']
+      ['600006', '500005', '400004', '300003', '200002', '100001']
     );
 
-    // Re-using '400004' promotes it to index 0
+    // Re-using '400004' promotes it to index 0 without truncating history
     h.api.recordVehicleUsage('400004');
     assert.deepStrictEqual(
       plain(h.api.getAppData().recentVehicles.map(v => v.plate)),
-      ['400004', '600006', '500005']
+      ['400004', '600006', '500005', '300003', '200002', '100001']
     );
 
     h.api.extState.step = 2;
@@ -798,24 +807,24 @@ function runTests() {
       ]
     });
 
-    // Trimmed to 3 most recent on load
+    // C9: Full stored history preserved on load; only 3 most recent displayed
     assert.deepStrictEqual(
       plain(h.api.getAppData().recentPurposes.map(x => x.value)),
-      ['נסיעה פרטית', 'לינת בית', 'חניית לילה']
+      ['נסיעה פרטית', 'לינת בית', 'חניית לילה', 'אחזקה', 'תפקיד']
     );
 
-    // Record another purpose -> stays max 3, most recent first
+    // Record another purpose -> keeps full history, newest first
     h.api.recordPurposeUsage('אחזקה');
     assert.deepStrictEqual(
       plain(h.api.getAppData().recentPurposes.map(x => x.value)),
-      ['אחזקה', 'נסיעה פרטית', 'לינת בית']
+      ['אחזקה', 'נסיעה פרטית', 'לינת בית', 'חניית לילה', 'תפקיד']
     );
 
     // Re-pick 'לינת בית' -> moves to index 0
     h.api.recordPurposeUsage('לינת בית');
     assert.deepStrictEqual(
       plain(h.api.getAppData().recentPurposes.map(x => x.value)),
-      ['לינת בית', 'אחזקה', 'נסיעה פרטית']
+      ['לינת בית', 'אחזקה', 'נסיעה פרטית', 'חניית לילה', 'תפקיד']
     );
 
     h.api.extState.step = 1;
@@ -843,10 +852,358 @@ function runTests() {
     assert.strictEqual(freshChips.length, 1);
     assert.strictEqual(freshChips[0].getAttribute('data-q-purpose-chip'), 'תפקיד');
 
-    console.log('PASS: Test 5 - Trip purpose recents max 3, most recent first, rendered BELOW input');
+    console.log('PASS: Test 5 - Trip purpose recents max 3 displayed, full history preserved (C9)');
   }
 
-  console.log('\nAll 5 Task 5 tests passed.');
+  // -------------------------------------------------------------------------
+  // Test 6 (C6, C8, C10): Recency badge in buildPeopleItems, clear-on-tap blur restore, 9-digit ID vehicle guard
+  // -------------------------------------------------------------------------
+  {
+    const now = 1700000000000;
+    const h = createHarness({
+      myId: '900000001',
+      vehicles: [{ name: 'היילקס לבן', plate: '849201' }],
+      recentVehicles: [{ plate: '849201', name: 'היילקס לבן', ts: now }],
+      people: [
+        { id: '111111111', name: 'יואב כהן', role: 'צוות' },
+        { id: '222222222', name: 'דוד לוי', role: 'נהג' },
+        { id: '333333333', name: 'שי מור', role: '' }
+      ],
+      recentPeople: [
+        { id: '111111111', ts: now },
+        { id: '333333333', ts: now - 86400000 }
+      ]
+    });
+    const { extState } = h.api;
+    extState.step = 2;
+    extState.selectedVehiclePlate = '849201';
+    extState.driverChoice = 'person';
+    extState.driverPersonId = '222222222';
+    h.api.renderStep2();
+
+    // C6: buildPeopleItems shows היום/אתמול recency badge when no team role badge applies
+    const drvInput = h.shadow.getElementById('ext-drv-search');
+    const drvList = h.shadow.getElementById('ext-drv-list');
+    drvInput.dispatchEvent({ type: 'click' });
+    assert(drvList.innerHTML.includes('>היום<'), 'C6: Recent non-team-role person shows היום badge');
+    assert(drvList.innerHTML.includes('>אתמול<'), 'C6: Yesterday non-team-role person shows אתמול badge');
+    assert(drvList.innerHTML.includes('>נהג<'), 'C6: Team role person keeps team role badge');
+
+    // C8: Blur with empty field restores previous committed value (crew)
+    assert.strictEqual(drvInput.value, '', 'Cleared on tap');
+    assert.strictEqual(extState.driverPersonId, '', 'State cleared while editing');
+    drvInput.dispatchEvent({ type: 'blur' });
+    assert.strictEqual(drvInput.value, 'דוד לוי (222222222)', 'C8: Blur on empty restores previous committed crew display');
+    assert.strictEqual(extState.driverPersonId, '222222222', 'C8: Blur on empty restores previous committed driverPersonId');
+
+    // C8: Blur with half-erased value restores previous committed value (vehicle)
+    const vehInput = h.shadow.getElementById('ext-veh-search');
+    vehInput.dispatchEvent({ type: 'pointerdown' });
+    vehInput.focus();
+    vehInput.value = '84'; // half-erased (< 4 digits)
+    vehInput.dispatchEvent({ type: 'input' });
+    vehInput.dispatchEvent({ type: 'blur' });
+    assert.strictEqual(vehInput.value, 'היילקס לבן (849201)', 'C8: Half-erased vehicle input restored on blur');
+    assert.strictEqual(extState.selectedVehiclePlate, '849201', 'C8: Committed vehicle plate restored on blur');
+
+    // C10: 9-digit ID typed in vehicle field is never parsed, stored, or toasted unmasked
+    assert.deepStrictEqual(plain(h.api.parseVehicleInput('201111222')), { plate: '', nickname: '' }, 'C10: 9-digit ID rejected by parseVehicleInput');
+    assert.deepStrictEqual(plain(h.api.parseVehicleInput('רכב 201-111-222')), { plate: '', nickname: '' }, 'C10: Hyphenated 9-digit ID rejected');
+    assert.strictEqual(h.api.ensureVehicleSaved('201111222', 'מבחן'), false, 'C10: ensureVehicleSaved rejects 9-digit ID');
+    h.api.recordVehicleUsage('201111222', 'מבחן');
+    assert.strictEqual(h.api.getAppData().vehicles.some(v => v.plate === '201111222'), false, 'C10: 9-digit ID never stored in vehicles');
+    assert.strictEqual(h.toasts.some(t => t.includes('201111222')), false, 'C10: 9-digit ID never toasted unmasked');
+
+    console.log('PASS: Test 6 - C6 recency badges, C8 clear-on-tap blur restore, C10 9-digit ID vehicle guard');
+  }
+
+  // -------------------------------------------------------------------------
+  // Test 7 (A1-A9): Quick Close verification suite
+  // -------------------------------------------------------------------------
+  {
+    const src = fs.readFileSync(USERSCRIPT_PATH, 'utf8');
+    const extractSlice = (startMarker, endMarker) => {
+      const s = src.indexOf(startMarker);
+      const e = src.indexOf(endMarker, s);
+      assert(s !== -1 && e !== -1, `Could not locate Quick Close slice: ${startMarker} .. ${endMarker}`);
+      return src.slice(s, e);
+    };
+
+    const normSlice = extractSlice('  function normHeb(', '  function resolveStationName(');
+    const maskSlice = extractSlice('  function maskIdNumber(', '  function normalizeTeamRole(');
+    const arrivalSlice = extractSlice('  function isYesArrivedText(', '  function findFirstPendingTicketCard(');
+    const openMetaSlice = extractSlice('  function extractOpenTicketMeta(', '  function scanFiberForPhone(');
+    const quickCloseSlice = extractSlice('  function findEndTripDialog(', '  function openQuickCloseModal(');
+
+    const createQcHarness = (liveTrip = { active: false }) => {
+      const rootDoc = new MockElement('BODY');
+      const document = {
+        body: rootDoc,
+        documentElement: rootDoc,
+        querySelectorAll: sel => rootDoc.querySelectorAll(sel),
+        querySelector: sel => rootDoc.querySelector(sel),
+        getElementById: id => rootDoc.querySelector(`#${id}`)
+      };
+      const toasts = [];
+      let fiberClicks = [];
+      let robustClicks = [];
+      let quickCloseInProgress = false;
+      const appData = { lastOdometers: {} };
+      const extState = { quickOrigin: '', quickDest: '', selectedVehiclePlate: '', quickOdometer: '' };
+      const location = { hash: '#/home/requests', href: 'https://smartbase.digital.idf.il/#/home/requests' };
+
+      const sandbox = {
+        console, Date, Math, Number, String, Boolean, Array, Object, Set, Map, RegExp, Promise,
+        setTimeout, clearTimeout,
+        document, location, appData, extState, quickCloseInProgress,
+        Event: class Event { constructor(t, o) { this.type = t; this.bubbles = Boolean(o && o.bubbles); } },
+        FocusEvent: class FocusEvent { constructor(t, o) { this.type = t; this.bubbles = Boolean(o && o.bubbles); } },
+        window: {
+          getComputedStyle: el => ({
+            display: (el && el.style && el.style.display) || 'block',
+            visibility: (el && el.style && el.style.visibility) || 'visible',
+            opacity: (el && el.style && el.style.opacity !== '') ? el.style.opacity : '1',
+            pointerEvents: 'auto',
+            color: 'rgb(0,0,0)'
+          })
+        },
+        escapeRegExp: s => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
+        isVisible: el => Boolean(el && el.nodeType === 1 && el.style.display !== 'none'),
+        isDisplayedInDom: el => Boolean(el && el.nodeType === 1 && el.style.display !== 'none'),
+        hasVisibleText: phrase => (rootDoc.textContent || '').includes(phrase),
+        isButtonDisabled: el => Boolean(el && (el.disabled || el.getAttribute('aria-disabled') === 'true')),
+        getReactFiber: el => el && el.__fiber || null,
+        getReactProps: el => el && el.__reactProps || null,
+        getReactOnClick: el => (el && el.__reactProps && typeof el.__reactProps.onClick === 'function') ? el.__reactProps.onClick : null,
+        safeReactClick: el => {
+          const fn = el && el.__reactProps && el.__reactProps.onClick;
+          if (typeof fn === 'function') {
+            fiberClicks.push(el);
+            fn({ target: el, currentTarget: el, preventDefault() {}, stopPropagation() {} });
+          } else {
+            robustClicks.push(el);
+            el.dispatchEvent({ type: 'click' });
+          }
+        },
+        robustClick: el => {
+          robustClicks.push(el);
+          el.dispatchEvent({ type: 'click' });
+        },
+        setNativeInputValue: (el, val) => {
+          el.value = String(val);
+          el.dispatchEvent({ type: 'input' });
+          el.dispatchEvent({ type: 'change' });
+          return true;
+        },
+        delay: ms => new Promise(r => setTimeout(r, Math.min(ms, 20))),
+        waitForCondition: (pred, timeoutMs = 500, intervalMs = 20) => new Promise(resolve => {
+          const start = Date.now();
+          const tick = () => {
+            const r = pred();
+            if (r) { resolve(r); return; }
+            if (Date.now() - start >= Math.min(timeoutMs, 180)) { resolve(null); return; }
+            setTimeout(tick, Math.min(intervalMs, 20));
+          };
+          tick();
+        }),
+        extractTicketIdFromUrl: url => {
+          const m = String(url || '').match(/#\/(?:task|ticket|mission|workcard)\/(\d{3,12})/i);
+          return m ? m[1] : '';
+        },
+        getLiveTripState: () => liveTrip,
+        stopLiveTripTracking: () => {},
+        setSignWatchState: () => {},
+        saveData: () => {},
+        showToast: m => toasts.push(String(m))
+      };
+
+      vm.runInNewContext(
+        `
+        ${normSlice}
+        ${maskSlice}
+        ${arrivalSlice}
+        ${openMetaSlice}
+        ${quickCloseSlice}
+        this.exports = {
+          normHeb,
+          extractFiberTicketId,
+          extractCardTicketId,
+          findYesArrivedCandidate,
+          findYesArrivedButton,
+          extractOpenTicketMeta,
+          isEndKmLabelText,
+          findEndKmInputInDialog,
+          findMatchingTicketCardOnList,
+          isTicketVerifiedClosed,
+          executeQuickCloseOnPage
+        };
+        `,
+        sandbox
+      );
+      return { api: sandbox.exports, rootDoc, location, toasts, fiberClicks, robustClicks };
+    };
+
+    // A9: Hebrew geresh (U+05F3) in normHeb and "מס׳ נסיעה" regexes
+    {
+      const qc = createQcHarness();
+      assert.strictEqual(qc.api.normHeb('מס\u05F3 נסיעה'), 'מס נסיעה', 'A9: normHeb strips U+05F3 geresh');
+      const card = new MockElement('DIV', { class: 'MuiCard-root' }, 'מס\u05F3 נסיעה 778899 בנסיעה');
+      assert.strictEqual(qc.api.extractCardTicketId(card, null), '778899', 'A9: extractCardTicketId parses U+05F3 geresh');
+      const ticketBody = new MockElement('DIV', {}, 'צוות משימה מס\u05F3 נסיעה 665544');
+      qc.rootDoc.appendChild(ticketBody);
+      assert.strictEqual(qc.api.extractOpenTicketMeta().ticketId, '665544', 'A9: extractOpenTicketMeta parses U+05F3 geresh');
+    }
+
+    // A5: isEndKmLabelText requires end qualifier (סיום/סופי/בסיום/סיום נסיעה), rejects start odometer
+    {
+      const qc = createQcHarness();
+      assert.strictEqual(qc.api.isEndKmLabelText('ק"מ סיום'), true);
+      assert.strictEqual(qc.api.isEndKmLabelText('ק"מ בסיום'), true);
+      assert.strictEqual(qc.api.isEndKmLabelText('ק"מ בסיום נסיעה'), true);
+      assert.strictEqual(qc.api.isEndKmLabelText('ק"מ סופי'), true);
+      assert.strictEqual(qc.api.isEndKmLabelText('ק"מ התחלתי'), false, 'A5: Must reject start odometer');
+      assert.strictEqual(qc.api.isEndKmLabelText('ק"מ'), false, 'A5: Bare ק"מ without end qualifier rejected');
+      assert.strictEqual(qc.api.isEndKmLabelText('מד אוץ'), false, 'A5: Bare מד אוץ without end qualifier rejected');
+      assert.strictEqual(qc.api.isEndKmLabelText('שעת סיום'), false, 'A5: End time rejected');
+
+      const dlg = new MockElement('DIV', { role: 'dialog' });
+      const startInp = new MockElement('INPUT', { type: 'text', 'aria-label': 'ק"מ התחלתי' });
+      const endInp = new MockElement('INPUT', { type: 'text', 'aria-label': 'ק"מ בסיום נסיעה' });
+      dlg.appendChild(startInp);
+      dlg.appendChild(endInp);
+      assert.strictEqual(qc.api.findEndKmInputInDialog(dlg), endInp, 'A5: Picks end km input, never start odometer');
+    }
+
+    // A7: extractFiberTicketId only reads ticketId/tripId/requestId (never generic id)
+    {
+      const qc = createQcHarness();
+      const genericOnly = new MockElement('DIV');
+      genericOnly.__fiber = { memoizedProps: { id: '999888', missionId: '777666' }, return: null };
+      assert.strictEqual(qc.api.extractFiberTicketId(genericOnly), '', 'A7: Ignores generic id / non-allowed keys');
+      const withTicketId = new MockElement('DIV');
+      withTicketId.__fiber = { memoizedProps: { ticket: { ticketId: '554433' } }, return: null };
+      assert.strictEqual(qc.api.extractFiberTicketId(withTicketId), '554433', 'A7: Reads ticketId');
+      const withRequestId = new MockElement('DIV');
+      withRequestId.__fiber = { memoizedProps: { requestId: '112233' }, return: null };
+      assert.strictEqual(qc.api.extractFiberTicketId(withRequestId), '112233', 'A7: Reads requestId');
+    }
+
+    // A1 & A6: Single active card fallback without ticketId; refuse 2+ active cards in strict mode; non-strict for HUD/watcher
+    {
+      const qc1 = createQcHarness({ active: true, ticketId: '', route: '', plate: '' });
+      const card1 = new MockElement('DIV', { class: 'MuiCard-root' });
+      card1.appendChild(new MockElement('DIV', {}, 'מס\' נסיעה 1001 בנסיעה'));
+      const btn1 = new MockElement('BUTTON', {}, 'כן, הגעתי');
+      card1.appendChild(btn1);
+      qc1.rootDoc.appendChild(card1);
+      assert.strictEqual(qc1.api.findMatchingTicketCardOnList({ strict: true }), card1, 'A1: Falls back to single active card when no criteria');
+
+      // Add 2nd active card -> strict must refuse, non-strict (A6) still finds a button
+      const card2 = new MockElement('DIV', { class: 'MuiCard-root' });
+      card2.appendChild(new MockElement('DIV', {}, 'מס\' נסיעה 1002 בנסיעה'));
+      const btn2 = new MockElement('BUTTON', {}, 'כן, הגעתי');
+      card2.appendChild(btn2);
+      qc1.rootDoc.appendChild(card2);
+      assert.strictEqual(qc1.api.findMatchingTicketCardOnList({ strict: true }), null, 'A1: Refuses when 2+ active cards');
+      assert.strictEqual(qc1.api.findYesArrivedCandidate({ strict: true }).btn, null, 'A1: Strict quick close refuses ambiguous 2+ cards');
+      assert.strictEqual(qc1.api.findYesArrivedButton({ strict: false }), btn1, 'A6: Non-strict HUD/watcher still detects arrival button');
+    }
+
+    // A8: Never claim success if arrival button was merely disabled
+    {
+      const qc = createQcHarness();
+      qc.location.hash = '#/task/1001';
+      const ticketDiv = new MockElement('DIV', {}, 'צוות משימה מס\' נסיעה 1001');
+      const disabledBtn = new MockElement('BUTTON', { 'aria-disabled': 'true' }, 'כן, הגעתי');
+      disabledBtn.disabled = true;
+      ticketDiv.appendChild(disabledBtn);
+      qc.rootDoc.appendChild(ticketDiv);
+      assert.strictEqual(
+        qc.api.isTicketVerifiedClosed({ ticketId: '1001', strict: true }, '#/task/1001'),
+        false,
+        'A8: Disabled arrival button must NOT be treated as closed'
+      );
+      disabledBtn.style.display = 'none';
+      assert.strictEqual(
+        qc.api.isTicketVerifiedClosed({ ticketId: '1001', strict: true }, '#/task/1001'),
+        true,
+        'A8: Arrival button gone + dialog closed + no pending marker => verified closed'
+      );
+    }
+
+    // A2, A3, A4, A7: End-to-end executeQuickCloseOnPage: fiber fallback, clean value before onChange + blur/focusout, masked error toast
+    {
+      const qc = createQcHarness({ active: true, ticketId: '445566', startOdo: 10000, gpsKm: 5 });
+      qc.location.hash = '#/task/445566';
+      const ticketDiv = new MockElement('DIV', {}, 'צוות משימה מס\' נסיעה 445566');
+      const yesBtn = new MockElement('BUTTON', {}, 'כן, הגעתי');
+      yesBtn.isConnected = true;
+      // Fiber click does nothing -> A2 waits full dialogTimeoutMs then falls back to robustClick
+      yesBtn.__reactProps = { onClick: () => {} };
+      let endInputEvents = [];
+      let reactOnChangeVal = null;
+      yesBtn.addEventListener('click', () => {
+        const dlg = new MockElement('DIV', { role: 'dialog' });
+        dlg.appendChild(new MockElement('H2', {}, 'הנסיעה הסתיימה?'));
+        const endInp = new MockElement('INPUT', { type: 'text', 'aria-label': 'ק"מ בסיום' });
+        endInp.addEventListener('blur', () => endInputEvents.push('blur'));
+        endInp.addEventListener('focusout', () => endInputEvents.push('focusout'));
+        // Simulate controlled input reverting first setNativeInputValue so A4 fallback triggers
+        let firstSet = true;
+        endInp.addEventListener('input', () => {
+          if (firstSet) { firstSet = false; endInp.value = '10000'; }
+        });
+        endInp.__reactProps = { onChange: e => { reactOnChangeVal = e.target.value; } };
+        const confirmBtn = new MockElement('BUTTON', {}, 'סיום נסיעה');
+        confirmBtn.isConnected = true;
+        // Fiber click on confirmBtn does nothing -> A3 falls back to robustClick
+        confirmBtn.__reactProps = { onClick: () => {} };
+        confirmBtn.addEventListener('click', () => {
+          dlg.style.display = 'none';
+          yesBtn.style.display = 'none';
+        });
+        dlg.appendChild(endInp);
+        dlg.appendChild(confirmBtn);
+        qc.rootDoc.appendChild(dlg);
+      });
+      ticketDiv.appendChild(yesBtn);
+      qc.rootDoc.appendChild(ticketDiv);
+
+      const ok = await qc.api.executeQuickCloseOnPage('10005', '', { searchTimeoutMs: 120, dialogTimeoutMs: 60, closeVerifyTimeoutMs: 80 });
+      assert.strictEqual(ok, true, 'A2/A3/A4: Quick close succeeds via robustClick fallbacks');
+      assert.strictEqual(reactOnChangeVal, '10005', 'A4: React onChange receives clean end km AFTER value is set');
+      assert(endInputEvents.includes('blur') && endInputEvents.includes('focusout'), 'A4: blur and focusout dispatched');
+
+      // A7: Dialog validation error toast masks 8-9 digit IDs
+      const qcErr = createQcHarness({ active: true, ticketId: '445567', startOdo: 10000, gpsKm: 5 });
+      qcErr.location.hash = '#/task/445567';
+      const tDiv = new MockElement('DIV', {}, 'צוות משימה מס\' נסיעה 445567');
+      const yBtn = new MockElement('BUTTON', {}, 'כן, הגעתי');
+      yBtn.isConnected = true;
+      yBtn.addEventListener('click', () => {
+        const dlg = new MockElement('DIV', { role: 'dialog' });
+        dlg.appendChild(new MockElement('H2', {}, 'הנסיעה הסתיימה?'));
+        dlg.appendChild(new MockElement('INPUT', { type: 'text', 'aria-label': 'ק"מ סיום' }));
+        const cBtn = new MockElement('BUTTON', { 'aria-disabled': 'true' }, 'סיום נסיעה');
+        cBtn.disabled = true;
+        dlg.appendChild(cBtn);
+        dlg.appendChild(new MockElement('DIV', { role: 'alert' }, 'שגיאה לנהג 201234567'));
+        qcErr.rootDoc.appendChild(dlg);
+      });
+      tDiv.appendChild(yBtn);
+      qcErr.rootDoc.appendChild(tDiv);
+      const okErr = await qcErr.api.executeQuickCloseOnPage('10005', '', { searchTimeoutMs: 120, dialogTimeoutMs: 60, closeVerifyTimeoutMs: 80 });
+      assert.strictEqual(okErr, false);
+      assert(qcErr.toasts.some(t => t.includes('******567') && !t.includes('201234567')), 'A7: Validation error toast masks 9-digit ID to last 3 digits');
+    }
+
+    console.log('PASS: Test 7 - Quick Close review fixes (A1-A9)');
+  }
+
+  console.log('\nAll 7 Step 2 / Quick Close tests passed.');
 }
 
-runTests();
+runTests().catch(err => {
+  console.error(err);
+  process.exit(1);
+});
