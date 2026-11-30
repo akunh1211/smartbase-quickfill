@@ -6455,6 +6455,7 @@
       const chosen = visibleItems[idx];
       if (!chosen) return;
       lastPickTs = now;
+      acSwallowClicksUntil = now + 450;
       inputEl.value = chosen.displayValue !== undefined ? chosen.displayValue : chosen.value;
       hasCommittedValue = Boolean(clearOnTap && inputEl.value && inputEl.value.trim().length > 0);
       listEl.classList.remove('open');
@@ -6468,11 +6469,13 @@
       }
     };
 
+    // Do NOT pick on pointerdown: the list closes right away and the finger-up click then lands on the
+    // button underneath (back / next / step chip), and a scroll gesture would pick a random row.
+    // pointerdown only keeps focus in the input (no blur), the pick happens on the click itself.
     listEl.addEventListener('pointerdown', e => {
-      const btn = e.target.closest('[data-ac-idx]');
+      const btn = e.target && e.target.closest ? e.target.closest('[data-ac-idx]') : null;
       if (!btn) return;
-      e.preventDefault();
-      pickIdx(Number(btn.getAttribute('data-ac-idx')));
+      if (typeof e.preventDefault === 'function') e.preventDefault();
     });
 
     listEl.addEventListener('click', e => {
@@ -6551,6 +6554,10 @@
 
     syncClearBtn();
   }
+
+  // After a dropdown pick, ignore stray clicks on navigation buttons for a short moment (ghost clicks).
+  let acSwallowClicksUntil = 0;
+  const acClickSwallowed = () => Date.now() < acSwallowClicksUntil;
 
   function renderStep1() {
     const sortedPurposes = getSortedTripPurposes();
@@ -7144,8 +7151,9 @@
     wireRolePerson('ext-cmd-search', 'ext-cmd-list', 'ext-cmd-row', 'cmdPersonId', 'cmdCustomId', 'cmd', 'מפקד משימה');
     wireRolePerson('ext-disp-search', 'ext-disp-list', 'ext-disp-row', 'dispPersonId', 'dispCustomId', 'disp', 'מפקד משלח');
 
-    shadow.getElementById('ext-back-step1').addEventListener('click', () => { extState.step = 1; render(); });
+    shadow.getElementById('ext-back-step1').addEventListener('click', () => { if (acClickSwallowed()) return; extState.step = 1; render(); });
     shadow.getElementById('ext-next-step2').addEventListener('click', () => {
+      if (acClickSwallowed()) return;
       if (extState.selectedVehiclePlate && extState.selectedVehiclePlate.replace(/\D/g, '').length >= 4) {
         recordVehicleUsage(extState.selectedVehiclePlate, extState.newVehicleNickname);
       }
@@ -7245,7 +7253,7 @@
     const goSign = shadow.getElementById('ext-go-sign');
     if (goSign) goSign.addEventListener('click', () => { extState.tab = 'manage'; render(); });
 
-    shadow.getElementById('ext-back-step2').addEventListener('click', () => { extState.step = 2; render(); });
+    shadow.getElementById('ext-back-step2').addEventListener('click', () => { if (acClickSwallowed()) return; extState.step = 2; render(); });
     shadow.getElementById('ext-run-all').addEventListener('click', runFullAutopilot);
   }
 
@@ -7916,6 +7924,7 @@
 
   shadow.querySelectorAll('.step-chip').forEach(btn => {
     btn.addEventListener('click', () => {
+      if (acClickSwallowed()) return;
       extState.step = Number(btn.getAttribute('data-step'));
       render();
     });

@@ -359,8 +359,9 @@ function createHarness(initialStorageObj = null) {
 
   let nowTs = 1700000000000;
   const FakeDate = {
+    frozen: false,
     now: () => {
-      nowTs += 1000;
+      if (!FakeDate.frozen) nowTs += 1000;
       return nowTs;
     }
   };
@@ -451,6 +452,7 @@ function createHarness(initialStorageObj = null) {
   return {
     api: sandbox.__exports,
     shadow: shadowRoot,
+    fakeDate: FakeDate,
     bodyEl,
     rootDoc,
     toasts,
@@ -561,6 +563,32 @@ async function runTests() {
       assert(items.length >= 1, `${c.listId} finds saved person for query`);
       list.dispatchEvent({ type: 'click', target: items[0] });
       assert.strictEqual(extState[c.stateKey], c.expectId, `${c.stateKey} updated from autocomplete`);
+    }
+
+    // Regression: pick must happen on click (not pointerdown), and a stray click on the back button
+    // right after a pick must not send the user back to step 1 (ghost click).
+    {
+      const inp = h.shadow.getElementById('ext-disp-search');
+      const list = h.shadow.getElementById('ext-disp-list');
+      inp.dispatchEvent({ type: 'click' });
+      inp.value = 'יואב';
+      inp.dispatchEvent({ type: 'input' });
+      const items = list.querySelectorAll('[data-ac-idx]');
+      assert(items.length >= 1);
+      list.dispatchEvent({ type: 'pointerdown', target: items[0], preventDefault() {} });
+      assert.notStrictEqual(extState.dispPersonId, '111111111', 'pointerdown alone must not pick');
+      assert.strictEqual(list.classList.contains('open'), true, 'list stays open after pointerdown');
+      h.fakeDate.frozen = true;
+      list.dispatchEvent({ type: 'click', target: items[0] });
+      assert.strictEqual(extState.dispPersonId, '111111111');
+      extState.step = 2;
+      const back = h.shadow.getElementById('ext-back-step1');
+      back.dispatchEvent({ type: 'click', target: back });
+      assert.strictEqual(extState.step, 2, 'ghost click on back right after a pick is ignored');
+      h.fakeDate.frozen = false;
+      back.dispatchEvent({ type: 'click', target: back });
+      assert.strictEqual(extState.step, 1, 'back works normally later');
+      extState.step = 2;
     }
 
     console.log('PASS: Test 1 - No X buttons in Step 2; tap-to-clear + autocomplete on vehicle & all crew fields');
