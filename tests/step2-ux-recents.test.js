@@ -1120,6 +1120,40 @@ async function runTests() {
       assert(clicks >= 2, 'B1: retried the page button');
     }
 
+    // B2: real end-km dialog: prefilled end date-time input + empty 'ק"מ סיום' input; finish button disabled until km input event
+    {
+      const qc = createQcHarness({ active: true, ticketId: '556688', startOdo: 26000, gpsKm: 12 });
+      qc.location.hash = '#/task/556688';
+      const ticketDiv = new MockElement('DIV', {}, 'צוות משימה מס\' נסיעה 556688');
+      const yes = new MockElement('BUTTON', {}, 'כן, הגעתי');
+      yes.isConnected = true;
+      yes.addEventListener('click', () => {
+        const dlg = new MockElement('DIV', { role: 'dialog' });
+        dlg.appendChild(new MockElement('H2', {}, 'הנסיעה הסתיימה?'));
+        const f1 = new MockElement('DIV');
+        f1.appendChild(new MockElement('LABEL', {}, 'שעת סיום'));
+        const tIn = new MockElement('INPUT', { type: 'text' }); tIn.value = '16:44 29.11.2026';
+        f1.appendChild(tIn);
+        const f2 = new MockElement('DIV');
+        f2.appendChild(new MockElement('LABEL', {}, 'ק"מ סיום'));
+        const kIn = new MockElement('INPUT', { type: 'text' });
+        f2.appendChild(kIn);
+        dlg.appendChild(f1); dlg.appendChild(f2);
+        const cBtn = new MockElement('BUTTON', {}, 'סיום נסיעה');
+        cBtn.disabled = true; cBtn.isConnected = true;
+        kIn.addEventListener('input', () => { if (/^\d+$/.test(kIn.value)) { cBtn.disabled = false; cBtn.attrs && (cBtn.attrs['aria-disabled'] = 'false'); if (cBtn.attributes) cBtn.attributes['aria-disabled'] = 'false'; } });
+        cBtn.addEventListener('click', () => { if (cBtn.disabled) return; dlg.style.display = 'none'; yes.style.display = 'none'; B2 = kIn.value; });
+        dlg.appendChild(cBtn);
+        qc.rootDoc.appendChild(dlg);
+      });
+      let B2 = null;
+      ticketDiv.appendChild(yes);
+      qc.rootDoc.appendChild(ticketDiv);
+      const ok = await qc.api.executeQuickCloseOnPage('26012', '', { searchTimeoutMs: 120, dialogTimeoutMs: 60, closeVerifyTimeoutMs: 80 });
+      assert.strictEqual(ok, true, 'B2: real end-km dialog closes');
+      assert.strictEqual(B2, '26012', 'B2: km typed into the ק"מ סיום input, not the end-time field');
+    }
+
     // A9: Hebrew geresh (U+05F3) in normHeb and "מס׳ נסיעה" regexes
     {
       const qc = createQcHarness();

@@ -5623,6 +5623,7 @@
 
       const curVal = String(inp.value || '').trim();
       if (/^\d{1,2}:\d{2}(:\d{2})?$/.test(curVal) || /^\d{1,2}[./-]\d{1,2}[./-]\d{2,4}$/.test(curVal)) continue;
+      if (/\d{1,2}:\d{2}/.test(curVal) && /\d{1,2}[./-]\d{1,2}[./-]\d{2,4}/.test(curVal)) continue; // combined date+time picker value
 
       const labels = collectInputLabelTexts(inp, dlg);
       if (labels.some(isTimeOrDateLabelText) && !labels.some(isEndKmLabelText)) continue;
