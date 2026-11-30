@@ -6707,8 +6707,8 @@
     const lines = [];
     for (const e of errs) {
       if (e.kind === 'vehicle') lines.push('הרכב ' + (function () { const pl = String(extState.selectedVehiclePlate || ''); const v = (appData.vehicles || []).find(x => x && String(x.plate || '') === pl); return v && v.name && v.name !== 'רכב' ? v.name + ' (' + pl + ')' : pl; })() + ' כבר נמצא במשימה פתוחה אצל מישהו אחר');
-      else if (e.kind === 'driver') lines.push('הנהג ' + nameOf(extState.driverChoice === 'me' ? appData.myId : extState.driverChoice === 'person' ? (extState.driverPersonId === '__NEW__' ? extState.driverCustomId : extState.driverPersonId) : '') + ' כבר רשום במשימה אחרת');
-      else if (e.kind === 'cmd') lines.push('מפקד המשימה ' + nameOf(extState.cmdChoice === 'me' ? appData.myId : extState.cmdChoice === 'person' ? (extState.cmdPersonId === '__NEW__' ? extState.cmdCustomId : extState.cmdPersonId) : '') + ' כבר רשום במשימה אחרת');
+      else if (e.kind === 'driver') lines.push('הנהג ' + nameOf(extState.driverChoice === 'me' ? (appData.myId || '') : extState.driverChoice === 'person' ? (extState.driverPersonId === '__NEW__' ? extState.driverCustomId : extState.driverPersonId) : '') + ' כבר רשום במשימה אחרת');
+      else if (e.kind === 'cmd') lines.push('מפקד המשימה ' + nameOf(extState.cmdChoice === 'me' ? (appData.myId || '') : extState.cmdChoice === 'person' ? (extState.cmdPersonId === '__NEW__' ? extState.cmdCustomId : extState.cmdPersonId) : '') + ' כבר רשום במשימה אחרת');
       else lines.push('SmartBase מסרב: ' + maskIdRunsInText(e.text).slice(0, 80));
     }
     return lines.map(s => s.replace(/\s+/g, ' ').trim());
@@ -6758,6 +6758,7 @@
     } catch (_) {}
     showAssignAlert(lines);
     // back to the tickets list so he can see which open ticket blocks it; nothing is retried automatically
+    try { if (window.__qfAssignNavTimer) clearTimeout(window.__qfAssignNavTimer); } catch (_) {}
     window.__qfAssignNavTimer = setTimeout(() => {
       window.__qfAssignNavTimer = 0;
       try { window.location.hash = '#/home/requests'; } catch (_) {}
