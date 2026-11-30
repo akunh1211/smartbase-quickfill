@@ -1043,15 +1043,15 @@
     newVehicleNickname: '',
     pendingNicknamePlate: '',
     driverChoice: 'me',
-    driverPersonId: getSortedPeople()[0]?.id || '',
+    driverPersonId: (getSortedPeople().find(p => !isPlaceholderPersonName(p)) || {}).id || '',
     driverCustomId: '',
     driverCustomName: '',
     cmdChoice: 'me',
-    cmdPersonId: getSortedPeople()[0]?.id || '',
+    cmdPersonId: (getSortedPeople().find(p => !isPlaceholderPersonName(p)) || {}).id || '',
     cmdCustomId: '',
     cmdCustomName: '',
     dispChoice: 'person',
-    dispPersonId: getSortedPeople()[0]?.id || '',
+    dispPersonId: (getSortedPeople().find(p => !isPlaceholderPersonName(p)) || {}).id || '',
     dispCustomId: '',
     dispCustomName: '',
     quickOdometer: '',
@@ -3854,11 +3854,20 @@
     // Person already saved with a real name: SmartBase may not return a name for people it does not
     // know (empty name/phone on its card). That is not a failure; keep the saved name, no error toast.
     const manualNameKey = { driver: 'driverCustomName', cmd: 'cmdCustomName', disp: 'dispCustomName' }[def.key];
-    const manualName = manualNameKey && typeof extState !== 'undefined' && extState ? sanitizeResolvedPersonName(extState[manualNameKey]) : '';
+    let manualName = manualNameKey && typeof extState !== 'undefined' && extState ? sanitizeResolvedPersonName(extState[manualNameKey]) : '';
+    if (!manualName && typeof extState !== 'undefined' && extState) {
+      // Same unknown ID used in several crew roles: the name typed in any of them applies.
+      [['driverChoice', 'driverPersonId', 'driverCustomId', 'driverCustomName'], ['cmdChoice', 'cmdPersonId', 'cmdCustomId', 'cmdCustomName'], ['dispChoice', 'dispPersonId', 'dispCustomId', 'dispCustomName']].forEach(([ch, pid, cid, cn]) => {
+        if (manualName || extState[ch] !== 'person') return;
+        const rid = String(extState[pid] === '__NEW__' ? extState[cid] : extState[pid] || '').replace(/\D/g, '');
+        if (rid === cleanId) manualName = sanitizeResolvedPersonName(extState[cn]);
+      });
+    }
     if (!landedWithRealName && !resolvedName && manualName && isValidResolvedPersonName(manualName)) {
       const up = upsertSavedPersonFullName(cleanId, manualName, def.role, { src: 'manual_name' });
       const nowSaved = (appData.people || []).find(p => p && String(p.id || '').replace(/\D/g, '') === cleanId);
       if (up.changed || (nowSaved && !isPlaceholderPersonName(nowSaved))) {
+        try { saveData(); } catch (_) {}
         clearPendingNameLookupForRole(def.key);
         apTrace(`step2:idManualName:role=${def.key}:id=${maskIdNumber(cleanId)}`);
         showToast('✓ השם שהזנת נשמר לת"ז');
@@ -6493,6 +6502,8 @@
     // Tapping/focusing never clears it; typing only searches; leaving the field without a pick restores it.
     let stickyDisplay = (sticky && inputEl.value && inputEl.value.trim()) ? inputEl.value : '';
     let stickyTyped = false;
+    let stickySnapshot = (sticky && typeof getCommittedSnapshot === 'function') ? getCommittedSnapshot() : null;
+    const isPure9 = v => { const t = String(v || '').trim(); return /^[\d\s-]{9,13}$/.test(t) && t.replace(/\D/g, '').length === 9; };
 
     const syncClearBtn = () => {
       if (clearEl) clearEl.classList.toggle('show', Boolean(inputEl.value && inputEl.value.length > 0));
@@ -6539,7 +6550,7 @@
         `).join('');
       }
       if (openList) listEl.classList.add('open');
-      if (listEl.classList.contains('open')) positionList();
+      if (listEl.classList.contains('open')) { acActivePositioner = () => { if (listEl.isConnected !== false && listEl.classList.contains('open')) positionList(); }; positionList(); }
     };
 
     // Keep the list inside the visible area (above the on-screen keyboard); flip up when there is little room below.
@@ -6547,21 +6558,21 @@
       try {
         const anchor = rowEl || inputEl;
         const vv = window.visualViewport;
-        const vh = vv ? vv.height : window.innerHeight;
+        const vvTop = vv ? (vv.offsetTop || 0) : 0;
+        const vvBottom = vv ? (vvTop + vv.height) : window.innerHeight;
+        const clipEl = listEl.closest ? listEl.closest('.body') : null;
+        const clipRect = clipEl && clipEl.getBoundingClientRect ? clipEl.getBoundingClientRect() : null;
+        const visTop = clipRect ? Math.max(vvTop, clipRect.top) : vvTop;
+        const visBottom = clipRect ? Math.min(vvBottom, clipRect.bottom) : vvBottom;
         const rect = anchor.getBoundingClientRect();
-        const below = vh - rect.bottom - 12;
-        const above = rect.top - 12;
-        const wantUp = below < 150 && above > below;
-        const room = wantUp ? above : below;
-        listEl.style.maxHeight = Math.max(96, Math.min(205, room)) + 'px';
+        const below = visBottom - rect.bottom - 8;
+        const above = rect.top - visTop - 8;
+        const wantUp = below < 140 && above > below && above >= 72;
+        const maxH = wantUp ? Math.max(48, Math.min(205, Math.floor(above))) : Math.max(96, Math.min(205, Math.floor(Math.max(below, 96))));
+        listEl.style.maxHeight = maxH + 'px';
         listEl.classList.toggle('up', wantUp);
       } catch (_) {}
     };
-    try {
-      if (window.visualViewport && typeof window.visualViewport.addEventListener === 'function') {
-        window.visualViewport.addEventListener('resize', () => { if (listEl.classList.contains('open')) positionList(); });
-      }
-    } catch (_) {}
 
     const clearAndOpen = () => {
       if (clearOnTap && hasCommittedValue && inputEl.value && inputEl.value.trim().length > 0) {
@@ -6588,6 +6599,7 @@
       sessRec('ac_pick', (inputEl.id || '?') + ' idx=' + idx);
       inputEl.value = chosen.displayValue !== undefined ? chosen.displayValue : chosen.value;
       if (sticky) { stickyDisplay = inputEl.value; stickyTyped = false; stickyBrowseAll = false; }
+      if (sticky && typeof getCommittedSnapshot === 'function') setTimeout(() => { stickySnapshot = getCommittedSnapshot(); }, 0);
       hasCommittedValue = Boolean(clearOnTap && inputEl.value && inputEl.value.trim().length > 0);
       listEl.classList.remove('open');
       syncClearBtn();
@@ -6634,16 +6646,20 @@
         stickyTyped = true;
         stickyBrowseAll = false;
         syncClearBtn();
-        const digitsTyped = String(inputEl.value || '').replace(/\D/g, '');
-        if (digitsTyped.length === 9 && onInputRaw) onInputRaw(inputEl.value);
+        if (isPure9(inputEl.value) && onInputRaw) onInputRaw(inputEl.value);
         renderList(true);
       });
       inputEl.addEventListener('blur', () => {
         if (stickyTyped) {
-          const digitsTyped = String(inputEl.value || '').replace(/\D/g, '');
-          const typedIdCommitted = digitsTyped.length === 9 && (typeof isCommitted === 'function' ? Boolean(isCommitted()) : true);
-          if (typedIdCommitted) stickyDisplay = inputEl.value;
-          else inputEl.value = stickyDisplay;
+          const typedIdCommitted = isPure9(inputEl.value) && (typeof isCommitted === 'function' ? Boolean(isCommitted()) : true);
+          if (typedIdCommitted) {
+            inputEl.value = String(inputEl.value).replace(/\D/g, '');
+            stickyDisplay = inputEl.value;
+            if (typeof getCommittedSnapshot === 'function') stickySnapshot = getCommittedSnapshot();
+          } else {
+            inputEl.value = stickyDisplay;
+            if (typeof onRestore === 'function' && stickySnapshot) onRestore(stickySnapshot);
+          }
         }
         stickyTyped = false;
         stickyBrowseAll = false;
@@ -6659,6 +6675,7 @@
           syncClearBtn();
           onSelect && onSelect(null);
           inputEl.focus();
+          openBrowse();
         });
       }
       syncClearBtn();
@@ -6738,6 +6755,14 @@
 
   // After a dropdown pick, ignore stray clicks on navigation buttons for a short moment (ghost clicks).
   let acSwallowClicksUntil = 0;
+  let acActivePositioner = null;
+  try {
+    if (window.visualViewport && typeof window.visualViewport.addEventListener === 'function') {
+      const onVv = () => { if (typeof acActivePositioner === 'function') acActivePositioner(); };
+      window.visualViewport.addEventListener('resize', onVv);
+      window.visualViewport.addEventListener('scroll', onVv);
+    }
+  } catch (_) {}
   const acClickSwallowed = () => {
     const sw = Date.now() < acSwallowClicksUntil;
     if (sw) sessRec('ghost_click_swallowed', '');
@@ -6916,7 +6941,7 @@
       if (personId === NEW_ID_VAL) return customId || '';
       if (!personId) return '';
       const p = sortedPeople.find(x => x.id === personId);
-      return p ? `${p.name} (${p.id})` : personId;
+      return (p && !isPlaceholderPersonName(p)) ? `${p.name} (${p.id})` : personId;
     };
 
     const buildVehicleItems = (raw) => {
@@ -7252,9 +7277,20 @@
       if (nameInp && nameKey) {
         nameInp.addEventListener('input', () => { extState[nameKey] = nameInp.value; });
       }
+      const activeRoleId = () => String(extState[idKey] === NEW_ID_VAL ? extState[customKey] : extState[idKey] || '').replace(/\D/g, '');
+      let prevRoleId = activeRoleId();
+      const syncNameToId = () => {
+        const cur = activeRoleId();
+        if (cur !== prevRoleId) {
+          prevRoleId = cur;
+          if (nameKey) extState[nameKey] = '';
+          if (nameInp) nameInp.value = '';
+        }
+        refreshNameField();
+      };
       const listElForName = shadow.getElementById(listId);
-      ['input', 'blur', 'focus'].forEach(ev => inp.addEventListener(ev, () => setTimeout(refreshNameField, 0)));
-      if (listElForName) ['pointerdown', 'click'].forEach(ev => listElForName.addEventListener(ev, () => setTimeout(refreshNameField, 60)));
+      ['input', 'blur', 'focus'].forEach(ev => inp.addEventListener(ev, () => setTimeout(syncNameToId, 0)));
+      if (listElForName) ['pointerdown', 'click'].forEach(ev => listElForName.addEventListener(ev, () => setTimeout(syncNameToId, 60)));
       wireAutocomplete({
         inputEl: inp,
         listEl: shadow.getElementById(listId),
@@ -7374,7 +7410,7 @@
       const id = pid === '__NEW__' ? cid : pid;
       if (!id) return 'לא נבחר';
       const found = (appData.people || []).find(p => p.id === id);
-      return found ? `${found.name} (${id})` : id;
+      return (found && !isPlaceholderPersonName(found)) ? `${found.name} (${id})` : id;
     };
     const driverTxt = resolveLabel(extState.driverChoice, extState.driverPersonId, extState.driverCustomId);
     const cmdTxt = resolveLabel(extState.cmdChoice, extState.cmdPersonId, extState.cmdCustomId);
@@ -8127,6 +8163,11 @@
       render();
     });
   });
+
+  // A brand-new finger-down outside a dropdown list is a real tap, not a ghost click: stop swallowing.
+  shadow.addEventListener('pointerdown', e => {
+    try { if (!(e.target && e.target.closest && e.target.closest('.ac-list'))) acSwallowClicksUntil = 0; } catch (_) {}
+  }, true);
 
   sessInstallHooks(document, window, shadow);
 })();

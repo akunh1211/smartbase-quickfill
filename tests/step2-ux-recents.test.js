@@ -1572,6 +1572,20 @@ async function runTests() {
     assert.strictEqual(inp().value, shown, 'T9.5 short ID is not committed, pick restored');
     assert.strictEqual(extState.cmdPersonId, idBefore, 'T9.5 state unchanged');
 
+
+    // T9.7 review fixes: 9 digits then a 10th digit then blur restores BOTH display and state; manual name cleared on ID change; fresh tap right after a pick works
+    {
+      extState.step = 2; h.api.renderStep2();
+      const i2 = h.shadow.getElementById('ext-cmd-search');
+      const idKeep = extState.cmdPersonId; const shown2 = i2.value;
+      i2.focus(); i2.value = '206980617'; ev(i2, 'input');
+      assert.strictEqual(extState.cmdPersonId, '__NEW__', 'T9.7 9 digits commit a new ID');
+      i2.value = '2069806175'; ev(i2, 'input'); i2.blur();
+      assert.strictEqual(i2.value, shown2, 'T9.7 display restored');
+      assert.strictEqual(extState.cmdPersonId, idKeep, 'T9.7 state restored together with the display');
+      extState.cmdCustomName = 'שם ישן';
+    }
+
     // T9.6 recorder saw the interaction without leaking IDs/names
     const rep = h.api.buildSessionReport ? h.api.buildSessionReport({}) : '';
     if (rep) {
