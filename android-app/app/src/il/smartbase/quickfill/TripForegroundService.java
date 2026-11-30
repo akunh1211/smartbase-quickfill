@@ -70,7 +70,8 @@ public class TripForegroundService extends Service implements LocationListener {
         return active;
     }
     public static String getActiveTicketId() {
-        return ticketId == null ? "" : ticketId;
+        final String t = ticketId;
+        return t == null ? "" : t;
     }
     private static volatile long tripStartMs = 0L;
     private static volatile long lastMoveMs = 0L;

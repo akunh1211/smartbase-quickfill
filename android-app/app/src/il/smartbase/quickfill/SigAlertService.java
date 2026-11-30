@@ -419,7 +419,12 @@ public class SigAlertService extends Service {
                                 if (!TripForegroundService.isTripActive() || !stopTid.equals(TripForegroundService.getActiveTicketId().replaceAll("[^0-9]", ""))) return;
                                 Intent stop = new Intent(SigAlertService.this, TripForegroundService.class);
                                 stop.setAction(TripForegroundService.ACTION_STOP_TRIP);
-                                startService(stop);
+                                try {
+                                    startService(stop);
+                                } catch (Exception e) {
+                                    // background-start limits: stopService is always allowed
+                                    stopService(new Intent(SigAlertService.this, TripForegroundService.class));
+                                }
                                 postNote(SigAlertService.this, 4014, "✅ הנסיעה נסגרה", "הכרטיס נסגר ב-SmartBase, מעקב הק\"מ והזמן הופסק");
                             } catch (Exception ignored) {
                             }

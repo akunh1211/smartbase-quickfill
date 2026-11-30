@@ -6531,7 +6531,7 @@
       const keep = document.createElement('button'); keep.type = 'button'; keep.className = 'hud-btn'; keep.textContent = 'המשך';
       keep.addEventListener('click', hideAssignAlert);
       row.appendChild(stop); row.appendChild(keep); box.appendChild(row);
-      box.classList.add('show'); dock.classList.add('has-alert'); setBubbleOpen(true);
+      box.classList.add('show'); dock.classList.add('has-alert');   // no auto-open: the panel must not cover the end-km dialog buttons
       try { if (window.AndroidTrip && window.AndroidTrip.notifyText) window.AndroidTrip.notifyText('🏁 נראה שהנסיעה נגמרה', 'לפתוח את SmartBase ולהפסיק מעקב אם סיימת'); } catch (_) {}
     } catch (_) {}
   }
@@ -6707,8 +6707,8 @@
     const lines = [];
     for (const e of errs) {
       if (e.kind === 'vehicle') lines.push('הרכב ' + (function () { const pl = String(extState.selectedVehiclePlate || ''); const v = (appData.vehicles || []).find(x => x && String(x.plate || '') === pl); return v && v.name && v.name !== 'רכב' ? v.name + ' (' + pl + ')' : pl; })() + ' כבר נמצא במשימה פתוחה אצל מישהו אחר');
-      else if (e.kind === 'driver') lines.push('הנהג ' + nameOf(extState.driverChoice === 'person' ? (extState.driverPersonId === '__NEW__' ? extState.driverCustomId : extState.driverPersonId) : '') + ' כבר רשום במשימה אחרת');
-      else if (e.kind === 'cmd') lines.push('מפקד המשימה ' + nameOf(extState.cmdChoice === 'person' ? (extState.cmdPersonId === '__NEW__' ? extState.cmdCustomId : extState.cmdPersonId) : '') + ' כבר רשום במשימה אחרת');
+      else if (e.kind === 'driver') lines.push('הנהג ' + nameOf(extState.driverChoice === 'me' ? appData.myId : extState.driverChoice === 'person' ? (extState.driverPersonId === '__NEW__' ? extState.driverCustomId : extState.driverPersonId) : '') + ' כבר רשום במשימה אחרת');
+      else if (e.kind === 'cmd') lines.push('מפקד המשימה ' + nameOf(extState.cmdChoice === 'me' ? appData.myId : extState.cmdChoice === 'person' ? (extState.cmdPersonId === '__NEW__' ? extState.cmdCustomId : extState.cmdPersonId) : '') + ' כבר רשום במשימה אחרת');
       else lines.push('SmartBase מסרב: ' + maskIdRunsInText(e.text).slice(0, 80));
     }
     return lines.map(s => s.replace(/\s+/g, ' ').trim());
