@@ -331,8 +331,11 @@ public class MainActivity extends Activity {
         List<String> needed = new ArrayList<>();
         if (checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
             needed.add(android.Manifest.permission.ACCESS_FINE_LOCATION);
+            // Android 12+ ignores a FINE-only request: ask for COARSE together so the precise-location prompt shows
+            if (!needed.contains(android.Manifest.permission.ACCESS_COARSE_LOCATION)) needed.add(android.Manifest.permission.ACCESS_COARSE_LOCATION);
         }
-        if (checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+        if (!needed.contains(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+                && checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
             needed.add(android.Manifest.permission.ACCESS_COARSE_LOCATION);
         }
         if (Build.VERSION.SDK_INT >= 33 &&

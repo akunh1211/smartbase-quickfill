@@ -360,7 +360,14 @@ public class TripForegroundService extends Service implements LocationListener {
                         startForeground(NOTIF_ID_ONGOING, ongoing);
                     }
                     isForegroundStarted = true;
-                } catch (Exception ignored) {
+                } catch (Exception e) {
+                    try {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            startForeground(NOTIF_ID_ONGOING, buildOngoingNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+                            isForegroundStarted = true;
+                        }
+                    } catch (Exception ignored) {
+                    }
                 }
             }
             acquireSignWakeLock();

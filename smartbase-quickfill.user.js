@@ -1253,6 +1253,7 @@
     return String(str || '')
       .replace(/(?:\+|00)?972[\s()-]*0?[\d\s()-]{7,12}\d/g, '<PHONE>')
       .replace(/(?<!\d)\(?0\d{1,2}\)?[\s-]?\d{3}[\s-]?\d{4}(?!\d)/g, '<PHONE>')
+      .replace(/(?<!\d)\(?0?5\d\)?[\s-]?\d{2,3}[\s-]?\d{2,4}[\s-]?\d{2,4}(?!\d)/g, '<PHONE>')
       .replace(/(?<!\d)\d(?:[\s-]?\d){6,8}(?!\d)/g, m => {
       const digits = m.replace(/\D/g, '');
       return digits.length >= 7 && digits.length <= 9 ? maskIdNumber(digits) : m;
@@ -2040,6 +2041,7 @@
 
   // IDs typed in step 2 for which SmartBase returned no name; the real name is read later from the ticket's crew section.
   const crewIdHints = {};
+  const pairingExcludedTickets = {};
   function setCrewIdHint(roleKey, id) { try { crewIdHints[roleKey] = { id: String(id || '').replace(/\D/g, ''), ts: Date.now() }; } catch (_) {} }
   function getCrewIdHint(roleKey) {
     const h = crewIdHints[roleKey];
@@ -2111,7 +2113,13 @@
       }
 
       // 4. Fallback: Open ticket crew section ("צוות משימה") paired with pendingNameLookup / legacy placeholders
-      const crewByRole = (typeof extState !== 'undefined' && extState.open && !forceCrew) ? {} : extractOpenTicketCrewNamesByRole();
+      const curTicketForCrew = (typeof getCurrentPendingTicketContext === 'function') ? getCurrentPendingTicketContext() : '';
+      const blockCrew = !forceCrew && (
+        (typeof extState !== 'undefined' && extState.open) ||
+        (typeof isAutopilotRunning !== 'undefined' && isAutopilotRunning) ||
+        (curTicketForCrew && pairingExcludedTickets[curTicketForCrew])
+      );
+      const crewByRole = blockCrew ? {} : extractOpenTicketCrewNamesByRole();
       const crewRoles = [
         { key: 'driver', role: 'נהג' },
         { key: 'disp', role: 'מפקד משלח' },
@@ -2123,6 +2131,7 @@
         const pendingId = (appData.pendingNameLookup && appData.pendingNameLookup[cr.key]) || (typeof getCrewIdHint === 'function' ? getCrewIdHint(cr.key) : '');
         if (pendingId) {
           record(pendingId, crewName, cr.role, 'ticket_crew');
+          try { delete crewIdHints[cr.key]; } catch (_) {}
           continue;
         }
         const legacyPlaceholder = (appData.people || []).find(
@@ -2867,6 +2876,8 @@
     appData.pendingNameLookup[roleKey] = cleanId;
     if (typeof getCurrentPendingTicketContext === 'function') {
       pendingLookupTicketContext = getCurrentPendingTicketContext();
+      // A ticket that is already open while the ID is typed is an OLDER ticket: its crew must never be paired with this ID.
+      if (pendingLookupTicketContext) { try { pairingExcludedTickets[pendingLookupTicketContext] = true; } catch (_) {} }
     }
     try {
       if (typeof logPeopleSave === 'function') {
@@ -2877,6 +2888,7 @@
   }
 
   function clearPendingNameLookupForRole(roleKey) {
+    try { delete crewIdHints[roleKey]; } catch (_) {}
     if (appData.pendingNameLookup && appData.pendingNameLookup[roleKey]) {
       delete appData.pendingNameLookup[roleKey];
       saveData();
@@ -3902,8 +3914,8 @@
       return { filled: true, resolved: true };
     }
     if (!landedWithRealName) {
-      if (typeof setCrewIdHint === 'function') setCrewIdHint(def.key, cleanId);
       clearPendingNameLookupForRole(def.key);
+      if (typeof setCrewIdHint === 'function') setCrewIdHint(def.key, cleanId);
       try {
         if (typeof logPeopleSave === 'function') {
           let failReason = 'lookup_timeout';
@@ -4157,20 +4169,33 @@
   // ticket in the Updates list. Runs once per page load per ticket; never presses anything else.
   async function finishSavedDialogAndOpenFirstTicket() {
     if (window.__SB_QF_FINAL_OPEN_TS__ && Date.now() - window.__SB_QF_FINAL_OPEN_TS__ < 60000) return false;
+    if (!hasVisibleText('שמרנו את המשימה שלך')) {
+      // the server answer may still be on its way after the save press
+      await waitForCondition(() => hasVisibleText('שמרנו את המשימה שלך'), 6000, 150);
+    }
     if (!hasVisibleText('שמרנו את המשימה שלך')) return false;
     window.__SB_QF_FINAL_OPEN_TS__ = Date.now();
     apTrace('final:savedDialog');
-    const listShown = () => !hasVisibleText('שמרנו את המשימה שלך') || location.hash.includes('/home/requests');
-    for (let attempt = 1; attempt <= 6 && !listShown(); attempt++) {
-      const dlg = Array.from(document.querySelectorAll('[role="dialog"], .MuiDialog-root, .MuiModal-root'))
-        .find(el => !el.closest('#sb-qf-host') && isVisible(el) && (el.textContent || '').includes('שמרנו את המשימה שלך')) || document.body;
+    const dialogGone = () => !hasVisibleText('שמרנו את המשימה שלך');
+    for (let attempt = 1; attempt <= 6 && !dialogGone(); attempt++) {
+      let dlg = Array.from(document.querySelectorAll('[role="dialog"], .MuiDialog-root, .MuiModal-root'))
+        .find(el => !el.closest('#sb-qf-host') && isVisible(el) && (el.textContent || '').includes('שמרנו את המשימה שלך')) || null;
+      if (!dlg) {
+        const leaf = Array.from(document.querySelectorAll('*'))
+          .find(el => !el.closest('#sb-qf-host') && el.children.length === 0 && isVisible(el) && (el.textContent || '').includes('שמרנו את המשימה שלך'));
+        for (let cur = leaf && leaf.parentElement; cur && cur !== document.body; cur = cur.parentElement) {
+          if (Array.from(cur.querySelectorAll('button, [role="button"]')).some(b => !b.closest('#sb-qf-host') && !b.disabled && isVisible(b))) { dlg = cur; break; }
+        }
+      }
+      if (!dlg) { apTrace('final:noDialog'); await delay(300); continue; }
       const btns = Array.from(dlg.querySelectorAll('button, [role="button"]')).filter(b => !b.closest('#sb-qf-host') && !b.disabled && isVisible(b));
+      btns.sort((x, y) => x.getBoundingClientRect().bottom - y.getBoundingClientRect().bottom);
       const btn = btns[btns.length - 1] || null;
       if (!btn) { apTrace('final:noButton'); await delay(400); continue; }
       try { btn.scrollIntoView({ block: 'center' }); } catch (_) {}
       robustClick(btn);
       apTrace('final:pressed#' + attempt);
-      await waitForCondition(listShown, 3500, 150);
+      await waitForCondition(dialogGone, 3500, 150);
     }
     await waitForCondition(() => findFirstPendingTicketCard(), 6000, 200);
     const card = findFirstPendingTicketCard();
@@ -4649,7 +4674,7 @@
     if (appData.autoSaveSign || forceSave) {
       safeReactClick(saveBtn);
       showToast('✓ הכרטיס נחתם ונשמר — נסיעה טובה!');
-      if (!forceSave && appData.autoOpenTicketAfterSave !== false) {
+      if (!forceSave && !isAutopilotRunning && appData.autoOpenTicketAfterSave !== false) {
         postSubmitOpenPendingTicket().catch(() => {});
       }
       return true;
@@ -5408,7 +5433,7 @@
     if (window.AndroidTrip && typeof window.AndroidTrip.getTripState === 'function') {
       try {
         const parsed = JSON.parse(window.AndroidTrip.getTripState());
-        if (parsed && parsed.active && Number(parsed.startOdo || 0) > 0) {
+        if (parsed && parsed.active && Number(parsed.startOdo || 0) > 0 && !(Number(parsed.estimatedOdo) > 0)) {
           parsed.estimatedOdo = Number(parsed.startOdo) + Math.ceil(Math.max(0, Number(parsed.gpsKm || 0)));
         }
         return parsed;
@@ -5886,7 +5911,7 @@
       const meta = extractOpenTicketMeta();
       const startOdo = Number(trip.startOdo || meta.startOdo || 0);
       const gpsKm = Number(trip.gpsKm || 0);
-      const fallbackEnd = startOdo > 0 ? String(startOdo + Math.ceil(Math.max(0, gpsKm))) : '';
+      const fallbackEnd = Number(trip.estimatedOdo) > 0 ? String(Math.round(Number(trip.estimatedOdo))) : (startOdo > 0 ? String(startOdo + Math.ceil(Math.max(0, gpsKm))) : '');
       const cleanEnd = String(endOdo || fallbackEnd || '').replace(/\D/g, '').slice(0, 6);
       if (!cleanEnd) {
         qcLog('stop', { reason: 'no_km' });
@@ -6160,7 +6185,7 @@
     const meta = extractOpenTicketMeta();
     const startOdo = Number(trip.startOdo || meta.startOdo || 0);
     const gpsKm = Number(trip.gpsKm || 0);
-    const computedOdo = startOdo > 0 ? startOdo + Math.ceil(Math.max(0, gpsKm)) : 0;
+    const computedOdo = Number(trip.estimatedOdo) > 0 ? Number(trip.estimatedOdo) : (startOdo > 0 ? startOdo + Math.ceil(Math.max(0, gpsKm)) : 0);
     const estOdo = Number((computedOdo > 0 ? Math.max(computedOdo, Number(overrideOdo || 0)) : overrideOdo) || trip.estimatedOdo || 0);
     const ticketUrl = overrideUrl || trip.ticketUrl || location.href;
 
@@ -6510,6 +6535,7 @@
 
   async function runFullAutopilot() {
     if (isAutopilotRunning) return;
+    window.__SB_QF_FINAL_OPEN_TS__ = 0;
 
     const cleanOrigin = extState.quickOrigin.trim();
     const cleanStop = extState.quickStop.trim();
@@ -7980,6 +8006,7 @@
       const name = shadow.getElementById('new-person-name').value.trim();
       const id = shadow.getElementById('new-person-id').value.replace(/\D/g, '').slice(0, 9);
       if (!name || id.length !== 9) { showToast('יש למלא שם ות"ז בת 9 ספרות'); return; }
+      if (isPlaceholderPersonName({ name })) { showToast('יש להזין שם מלא תקין'); return; }
       const exIdx = appData.people.findIndex(p => p && String(p.id || '').replace(/\D/g, '') === id);
       if (exIdx !== -1) { const pv = appData.people[exIdx]; const up = Object.assign({}, pv, { id, name }); delete up.needsName; appData.people[exIdx] = up; }
       else appData.people.push({ name, id, role: 'צוות' });
