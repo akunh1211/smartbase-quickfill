@@ -41,6 +41,9 @@
   const SANDBOX_SESSION_KEY = 'sb_qf_sandbox_session';
   const SIGN_WATCH_KEY = 'sb_qf_sign_watch';
   const BROWSER_TRIP_KEY = 'sb_qf_browser_trip';
+  const QUICK_CLOSE_LOG_KEY = 'sb_qf_quick_close_log';
+  const PEOPLE_SAVE_LOG_KEY = 'sb_qf_people_save_log';
+  const DIAG_LOG_MAX_ENTRIES = 150;
   const MAX_RECENTS = 3;
 
   const TRIP_PURPOSES = [
@@ -1130,6 +1133,104 @@
     return String(str || '').replace(/(?<!\d)\d{8,9}(?!\d)/g, m => maskIdNumber(m));
   }
 
+  function maskDigitsForLog(str) {
+    return String(str || '').replace(/\d/g, '#').replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
+  }
+
+  function readDiagLog(key) {
+    try {
+      if (typeof localStorage === 'undefined' || !localStorage) return [];
+      const raw = localStorage.getItem(key);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.filter(x => typeof x === 'string') : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function appendDiagLog(key, line) {
+    try {
+      if (typeof localStorage === 'undefined' || !localStorage) return;
+      const maxLen = typeof DIAG_LOG_MAX_ENTRIES === 'number' ? DIAG_LOG_MAX_ENTRIES : 150;
+      const cleanLine = String(line || '').replace(/[\r\n]+/g, ' ').trim();
+      if (!cleanLine) return;
+      const entries = readDiagLog(key);
+      entries.push(cleanLine);
+      const capped = entries.length > maxLen ? entries.slice(-maxLen) : entries;
+      localStorage.setItem(key, JSON.stringify(capped));
+    } catch (_) {}
+  }
+
+  function formatDiagLogForCopy(key) {
+    try {
+      return readDiagLog(key).join('\n');
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function logQuickClose(code, fields) {
+    try {
+      const key = typeof QUICK_CLOSE_LOG_KEY === 'string' ? QUICK_CLOSE_LOG_KEY : 'sb_qf_quick_close_log';
+      const ts = new Date().toISOString();
+      const parts = [ts, String(code || 'event')];
+      if (fields && typeof fields === 'object') {
+        for (const [k, v] of Object.entries(fields)) {
+          if (v === undefined || v === null || v === '') continue;
+          const safeVal = String(v).replace(/[\r\n]+/g, ' ').trim();
+          if (safeVal) parts.push(`${k}=${safeVal}`);
+        }
+      }
+      appendDiagLog(key, parts.join(' '));
+    } catch (_) {}
+  }
+
+  function roleCodeForLog(rawRole) {
+    if (rawRole === 1 || rawRole === '1') return 'driver';
+    if (rawRole === 2 || rawRole === '2') return 'dispatcher';
+    if (rawRole === 3 || rawRole === '3') return 'mission_commander';
+    const s = String(rawRole || '').replace(/\s+/g, ' ').trim();
+    if (s === 'נהג' || s === 'driver') return 'driver';
+    if (s === 'מפקד משימה' || s === 'מפקד' || s === 'cmd' || s === 'missionCommander' || s === 'mission_commander') return 'mission_commander';
+    if (s === 'מפקד משלח' || s === 'משלח' || s === 'disp' || s === 'dispatcher') return 'dispatcher';
+    return 'unknown';
+  }
+
+  const peopleSaveLogRecent = new Map();
+
+  function logPeopleSave(info, opts) {
+    try {
+      const key = typeof PEOPLE_SAVE_LOG_KEY === 'string' ? PEOPLE_SAVE_LOG_KEY : 'sb_qf_people_save_log';
+      const d = info && typeof info === 'object' ? info : {};
+      const role = roleCodeForLog(d.role);
+      const cleanId = String(d.id || '').replace(/\D/g, '');
+      const idFound = cleanId.length === 9 ? 'yes' : 'no';
+      const idMasked = cleanId ? maskIdNumber(cleanId) : 'none';
+      const rawNameLen = typeof d.nameLen === 'number'
+        ? Math.max(0, Math.floor(d.nameLen))
+        : String(d.name || '').replace(/\s+/g, ' ').trim().length;
+      const nameFound = rawNameLen > 0 ? 'yes' : 'no';
+      const outcome = String(d.outcome || 'SKIPPED');
+      const reason = String(d.reason || 'unknown').replace(/\s+/g, '_');
+      const src = d.src ? String(d.src).replace(/\s+/g, '_') : '';
+
+      const dedupeMs = opts && typeof opts.dedupeMs === 'number' ? opts.dedupeMs : 0;
+      if (dedupeMs > 0) {
+        const dedupeKey = `${src}|${role}|${idFound}|${idMasked}|${nameFound}|${rawNameLen}|${outcome}|${reason}`;
+        const now = Date.now();
+        const prev = peopleSaveLogRecent.get(dedupeKey);
+        if (prev && now - prev < dedupeMs) return;
+        peopleSaveLogRecent.set(dedupeKey, now);
+        if (peopleSaveLogRecent.size > 200) peopleSaveLogRecent.clear();
+      }
+
+      const ts = new Date().toISOString();
+      const line = `${ts} role=${role} id_found=${idFound} id=${idMasked} name_found=${nameFound} name_len=${rawNameLen} outcome=${outcome} reason=${reason}${src ? ` src=${src}` : ''}`;
+      appendDiagLog(key, line);
+    } catch (_) {}
+  }
+
   function normalizeTeamRole(rawRole) {
     if (rawRole === 1 || rawRole === '1') return 'נהג';
     if (rawRole === 2 || rawRole === '2') return 'מפקד משלח';
@@ -1197,14 +1298,42 @@
     return digits;
   }
 
-  function upsertSavedPersonFullName(idVal, fullName, rawRole) {
+  function upsertSavedPersonFullName(idVal, fullName, rawRole, logOpts) {
     const cleanId = String(idVal || '').replace(/\D/g, '');
     const cleanName = sanitizeResolvedPersonName(fullName);
     const canonicalRole = normalizeTeamRole(rawRole);
-    if (cleanId.length !== 9) return { changed: false, learnedName: false };
-    if (!canonicalRole) return { changed: false, learnedName: false };
-    if (!isValidResolvedPersonName(cleanName)) return { changed: false, learnedName: false };
-    if (cleanId === appData.myId) return { changed: false, learnedName: false };
+    const lOpts = logOpts && typeof logOpts === 'object' ? logOpts : {};
+    const emitLog = (outcome, reason) => {
+      try {
+        if (typeof logPeopleSave === 'function') {
+          logPeopleSave({
+            role: canonicalRole || rawRole,
+            id: cleanId,
+            nameLen: cleanName.length,
+            outcome,
+            reason,
+            src: lOpts.src || ''
+          }, lOpts.dedupeMs ? { dedupeMs: lOpts.dedupeMs } : undefined);
+        }
+      } catch (_) {}
+    };
+
+    if (cleanId.length !== 9) {
+      emitLog('REJECTED', 'no_id');
+      return { changed: false, learnedName: false };
+    }
+    if (!canonicalRole) {
+      emitLog('REJECTED', 'role_unknown');
+      return { changed: false, learnedName: false };
+    }
+    if (!isValidResolvedPersonName(cleanName)) {
+      emitLog('REJECTED', 'name_invalid');
+      return { changed: false, learnedName: false };
+    }
+    if (cleanId === appData.myId) {
+      emitLog('SKIPPED', 'already_exists');
+      return { changed: false, learnedName: false };
+    }
 
     const existingIdx = appData.people.findIndex(p => p && String(p.id || '').replace(/\D/g, '') === cleanId);
     if (existingIdx !== -1) {
@@ -1220,17 +1349,22 @@
         existing.role !== nextRole ||
         shouldClearNeedsName;
 
-      if (!changed) return { changed: false, learnedName: false };
+      if (!changed) {
+        emitLog('SKIPPED', 'already_exists');
+        return { changed: false, learnedName: false };
+      }
 
       // Preserve existing manually added fields and non-empty role; only fill missing name/role
       const updated = { ...existing, id: cleanId, name: nextName, role: nextRole };
       if (shouldClearNeedsName) delete updated.needsName;
       appData.people[existingIdx] = updated;
+      emitLog('SAVED', 'updated');
       return { changed: true, learnedName: existingHasRealName ? false : cleanName };
     }
 
     // Auto-learn saves ONLY ID number and full name, filed under team role (driver / mission commander / dispatcher)
     appData.people.push({ id: cleanId, name: cleanName, role: canonicalRole });
+    emitLog('SAVED', 'new');
     return { changed: true, learnedName: cleanName };
   }
 
@@ -1516,6 +1650,11 @@
       // If the input has digits that differ from pendingNameLookup for this role, clear stale lookup
       if (inputDigits && pending && inputDigits !== pending) {
         delete appData.pendingNameLookup[def.key];
+        try {
+          if (typeof logPeopleSave === 'function') {
+            logPeopleSave({ role: def.role, id: inputDigits, nameLen: 0, outcome: 'REJECTED', reason: 'id_mismatch', src: 'step2_dom' }, { dedupeMs: 15000 });
+          }
+        } catch (_) {}
       }
 
       let idVal = inputDigits;
@@ -1526,11 +1665,26 @@
         const m = (card.textContent || '').match(/\b(\d{9})\b/);
         if (m) idVal = m[1];
       }
-      if (idVal.length !== 9) continue;
-
       const resolvedName = extractResolvedNameFromRoleCard(card, idInput);
+      if (idVal.length !== 9) {
+        if (resolvedName || inputDigits) {
+          try {
+            if (typeof logPeopleSave === 'function') {
+              logPeopleSave({ role: def.role, id: idVal, nameLen: sanitizeResolvedPersonName(resolvedName).length, outcome: 'REJECTED', reason: 'no_id', src: 'step2_dom' }, { dedupeMs: 15000 });
+            }
+          } catch (_) {}
+        }
+        continue;
+      }
+
       if (isValidResolvedPersonName(resolvedName)) {
         out.push({ factorTypeId: fid, key: def.key, role: def.role, id: idVal, name: resolvedName });
+      } else {
+        try {
+          if (typeof logPeopleSave === 'function') {
+            logPeopleSave({ role: def.role, id: idVal, nameLen: sanitizeResolvedPersonName(resolvedName).length, outcome: 'REJECTED', reason: 'name_invalid', src: 'step2_dom' }, { dedupeMs: 15000 });
+          }
+        } catch (_) {}
       }
     }
     return out;
@@ -1762,8 +1916,8 @@
       dirty = true;
     }
 
-    const record = (idVal, fullName, rawRole) => {
-      const res = upsertSavedPersonFullName(idVal, fullName, rawRole);
+    const record = (idVal, fullName, rawRole, src) => {
+      const res = upsertSavedPersonFullName(idVal, fullName, rawRole, { src: src || 'learn', dedupeMs: 15000 });
       if (res.changed) dirty = true;
       if (res.learnedName) learned.push(res.learnedName);
     };
@@ -1780,7 +1934,14 @@
             normalizeTeamRole(off.factorTypeId !== undefined ? off.factorTypeId : factorId) ||
             normalizeTeamRole(off.role);
           if (offId && offName && role) {
-            record(offId, offName, role);
+            record(offId, offName, role, 'mission_ctx');
+          } else if (offId || offName) {
+            const reason = !offId ? 'no_id' : (!role ? 'role_unknown' : 'name_invalid');
+            try {
+              if (typeof logPeopleSave === 'function') {
+                logPeopleSave({ role: role || factorId, id: offId, nameLen: sanitizeResolvedPersonName(offName).length, outcome: 'REJECTED', reason, src: 'mission_ctx' }, { dedupeMs: 15000 });
+              }
+            } catch (_) {}
           }
         }
       }
@@ -1800,7 +1961,7 @@
             if (!item || typeof item !== 'object') continue;
             const itemId = extractOfficialIdFromObj(item);
             const itemName = extractOfficialNameFromObj(item);
-            if (itemId && itemName) record(itemId, itemName, role);
+            if (itemId && itemName) record(itemId, itemName, role, 'history');
           }
         }
       }
@@ -1808,7 +1969,7 @@
       // 3. Fallback: Step 2 role cards DOM (when missionCtx.officials is absent or lacks names)
       const domOfficials = extractStep2ResolvedOfficialsFromDom();
       for (const off of domOfficials) {
-        record(off.id, off.name, off.role);
+        record(off.id, off.name, off.role, 'step2_dom');
       }
 
       // 4. Fallback: Open ticket crew section ("צוות משימה") paired with pendingNameLookup / legacy placeholders
@@ -1823,14 +1984,20 @@
         if (!crewName) continue;
         const pendingId = appData.pendingNameLookup && appData.pendingNameLookup[cr.key];
         if (pendingId) {
-          record(pendingId, crewName, cr.role);
+          record(pendingId, crewName, cr.role, 'ticket_crew');
           continue;
         }
         const legacyPlaceholder = (appData.people || []).find(
           p => p && isPlaceholderPersonName(p) && normalizeTeamRole(p.role) === cr.role
         );
         if (legacyPlaceholder && legacyPlaceholder.id) {
-          record(legacyPlaceholder.id, crewName, cr.role);
+          record(legacyPlaceholder.id, crewName, cr.role, 'ticket_crew');
+        } else {
+          try {
+            if (typeof logPeopleSave === 'function') {
+              logPeopleSave({ role: cr.role, id: '', nameLen: sanitizeResolvedPersonName(crewName).length, outcome: 'SKIPPED', reason: 'no_id', src: 'ticket_crew' }, { dedupeMs: 15000 });
+            }
+          } catch (_) {}
         }
       }
     } catch (_) {}
@@ -2563,6 +2730,11 @@
     if (typeof getCurrentPendingTicketContext === 'function') {
       pendingLookupTicketContext = getCurrentPendingTicketContext();
     }
+    try {
+      if (typeof logPeopleSave === 'function') {
+        logPeopleSave({ role: canonicalRole, id: cleanId, nameLen: 0, outcome: 'SKIPPED', reason: 'lookup_pending', src: 'register' }, { dedupeMs: 5000 });
+      }
+    } catch (_) {}
     saveData();
   }
 
@@ -3515,6 +3687,11 @@
     const filled = await fillOfficialIdByFactorType(factorTypeId, cleanId, 6000);
     if (!filled) {
       clearPendingNameLookupForRole(def.key);
+      try {
+        if (typeof logPeopleSave === 'function') {
+          logPeopleSave({ role: def.role, id: cleanId, nameLen: 0, outcome: 'REJECTED', reason: 'lookup_timeout', src: 'step2_fill' });
+        }
+      } catch (_) {}
       showToast('ת"ז לא זוהתה ב-SmartBase');
       return { filled: false, resolved: false };
     }
@@ -3526,12 +3703,17 @@
     );
 
     if (resolvedName && !isOwnId) {
-      upsertSavedPersonFullName(cleanId, resolvedName, def.role);
+      upsertSavedPersonFullName(cleanId, resolvedName, def.role, { src: 'step2_fill' });
     }
     learnNamesFromSmartBaseState();
 
     if (isOwnId) {
       if (!resolvedName) {
+        try {
+          if (typeof logPeopleSave === 'function') {
+            logPeopleSave({ role: def.role, id: cleanId, nameLen: 0, outcome: 'REJECTED', reason: 'lookup_timeout', src: 'step2_fill' });
+          }
+        } catch (_) {}
         apTrace(`step2:idNotResolved:role=${def.key}:id=${maskIdNumber(cleanId)}`);
         showToast('ת"ז לא זוהתה ב-SmartBase');
         return { filled: true, resolved: false };
@@ -3544,6 +3726,22 @@
     const landedWithRealName = Boolean(resolvedName && saved && !isPlaceholderPersonName(saved));
     if (!landedWithRealName) {
       clearPendingNameLookupForRole(def.key);
+      try {
+        if (typeof logPeopleSave === 'function') {
+          let failReason = 'lookup_timeout';
+          const curInp = typeof findOfficialIdInput === 'function' ? findOfficialIdInput(factorTypeId) : null;
+          const curDigits = curInp ? String(curInp.value || '').replace(/\D/g, '') : '';
+          if (curDigits && curDigits !== cleanId) failReason = 'id_mismatch';
+          logPeopleSave({
+            role: def.role,
+            id: cleanId,
+            nameLen: sanitizeResolvedPersonName(resolvedName).length,
+            outcome: 'REJECTED',
+            reason: failReason,
+            src: 'step2_fill'
+          });
+        }
+      } catch (_) {}
       apTrace(`step2:idNotResolved:role=${def.key}:id=${maskIdNumber(cleanId)}`);
       showToast('ת"ז לא זוהתה ב-SmartBase');
       return { filled: true, resolved: false };
@@ -4422,13 +4620,15 @@
     const cardId = extractCardTicketId(card, btn);
 
     if (targetId) {
-      if (cardId && cardId === targetId) return { matched: true, wrongId: false, score: 100 };
+      if (cardId && cardId === targetId) return { matched: true, wrongId: false, score: 100, matchMethod: 'ticketId' };
       const idRe = new RegExp(`(?:^|\\D)${escapeRegExp(targetId)}(?:\\D|$)`);
-      if (idRe.test(cardText)) return { matched: true, wrongId: false, score: 95 };
-      if (cardId && cardId !== targetId) return { matched: false, wrongId: true, score: -1 };
+      if (idRe.test(cardText)) return { matched: true, wrongId: false, score: 95, matchMethod: 'ticketId' };
+      if (cardId && cardId !== targetId) return { matched: false, wrongId: true, score: -1, matchMethod: 'none' };
     }
 
     let score = 0;
+    let routeMatched = false;
+    let plateMatched = false;
     const tokens = extractRouteTokens(targetRoute);
     if (tokens.length > 0) {
       let matchedTokens = 0;
@@ -4437,23 +4637,30 @@
       }
       if (matchedTokens === tokens.length) {
         score += 50 + matchedTokens * 5;
+        routeMatched = true;
       } else if (matchedTokens > 0) {
         score += matchedTokens * 10;
+        if (score >= 25) routeMatched = true;
       }
     }
 
     if (targetPlate) {
       const plateRe = new RegExp(`(?:^|\\D)${escapeRegExp(targetPlate)}(?:\\D|$)`);
-      if (plateRe.test(cardText)) score += 25;
+      if (plateRe.test(cardText)) {
+        score += 25;
+        plateMatched = true;
+      }
     }
 
-    return { matched: score >= 25, wrongId: false, score };
+    const matched = score >= 25;
+    const matchMethod = matched ? (routeMatched ? 'route' : (plateMatched ? 'plate' : 'none')) : 'none';
+    return { matched, wrongId: false, score, matchMethod };
   }
 
   function findYesArrivedCandidate(targetInfo, opts) {
     const candidates = collectYesArrivedCandidates(document, opts);
     if (candidates.length === 0) {
-      return { btn: null, reason: 'not_found', candidatesCount: 0 };
+      return { btn: null, reason: 'not_found', candidatesCount: 0, matchMethod: 'none' };
     }
 
     let effTarget = targetInfo;
@@ -4480,22 +4687,23 @@
 
     if (candidates.length === 1) {
       const onlyBtn = candidates[0];
-      if (strict && hasTargetCriteria) {
+      if (hasTargetCriteria) {
         const card = findEnclosingTicketCard(onlyBtn, candidates) || document.body;
         const res = scoreCardMatch(card, effTarget, onlyBtn);
-        if (res.wrongId) {
-          return { btn: null, reason: 'wrong_ticket', candidatesCount: 1 };
+        if (strict && res.wrongId) {
+          return { btn: null, reason: 'wrong_ticket', candidatesCount: 1, matchMethod: 'none' };
         }
+        return { btn: onlyBtn, reason: 'ok', candidatesCount: 1, matchMethod: res.matched ? res.matchMethod : 'single-card' };
       }
-      return { btn: onlyBtn, reason: 'ok', candidatesCount: 1 };
+      return { btn: onlyBtn, reason: 'ok', candidatesCount: 1, matchMethod: 'single-card' };
     }
 
     // Multiple "כן, הגעתי" buttons visible (e.g. multiple active tickets on the list)
     if (!hasTargetCriteria) {
       if (strict) {
-        return { btn: null, reason: 'ambiguous', candidatesCount: candidates.length };
+        return { btn: null, reason: 'ambiguous', candidatesCount: candidates.length, matchMethod: 'none' };
       }
-      return { btn: candidates[0], reason: 'ok', candidatesCount: candidates.length };
+      return { btn: candidates[0], reason: 'ok', candidatesCount: candidates.length, matchMethod: 'none' };
     }
 
     const scored = candidates.map(btn => {
@@ -4506,19 +4714,19 @@
 
     const matches = scored.filter(s => s.matched && !s.wrongId).sort((a, b) => b.score - a.score);
     if (matches.length === 1) {
-      return { btn: matches[0].btn, reason: 'ok', candidatesCount: candidates.length };
+      return { btn: matches[0].btn, reason: 'ok', candidatesCount: candidates.length, matchMethod: matches[0].matchMethod || 'none' };
     }
     if (matches.length > 1 && matches[0].score > matches[1].score) {
-      return { btn: matches[0].btn, reason: 'ok', candidatesCount: candidates.length };
+      return { btn: matches[0].btn, reason: 'ok', candidatesCount: candidates.length, matchMethod: matches[0].matchMethod || 'none' };
     }
 
     if (!strict) {
-      return { btn: candidates[0], reason: 'ok', candidatesCount: candidates.length };
+      return { btn: candidates[0], reason: 'ok', candidatesCount: candidates.length, matchMethod: 'none' };
     }
 
     // Never pick a different / ambiguous ticket when multiple active tickets exist
     const allWrongId = scored.every(s => s.wrongId);
-    return { btn: null, reason: allWrongId ? 'wrong_ticket' : 'ambiguous', candidatesCount: candidates.length };
+    return { btn: null, reason: allWrongId ? 'wrong_ticket' : 'ambiguous', candidatesCount: candidates.length, matchMethod: 'none' };
   }
 
   function findYesArrivedButton(targetInfo) {
@@ -5124,13 +5332,22 @@
     return null;
   }
 
-  function isEndKmLabelText(txt) {
+  function matchEndKmLabelQualifier(txt) {
     const clean = String(txt || '').replace(/\s+/g, ' ').trim();
-    if (!clean) return false;
-    if (/התחל|תחילת|פתיחה/.test(clean)) return false;
+    if (!clean) return '';
+    if (/התחל|תחילת|פתיחה/.test(clean)) return '';
     const hasKmTerm = /(?:ק["״׳']?מ|קילומטראז['״׳']?|מד\s*(?:אוץ|מרחק|ק["״׳']?מ))/.test(clean);
-    const hasEndQualifier = /(?:^|[\s\-–—:])(?:ב?סיום(?:\s+נסיעה)?|סופי)(?:$|[\s\-–—:*?!.,])/.test(clean);
-    return hasKmTerm && hasEndQualifier;
+    if (!hasKmTerm) return '';
+    const m = clean.match(/(?:^|[\s\-–—:])(ב?סיום\s+נסיעה|ב?סיום|סופי)(?:$|[\s\-–—:*?!.,])/);
+    if (!m) return '';
+    const q = m[1];
+    if (/נסיעה/.test(q)) return 'end_trip';
+    if (q === 'סופי') return 'final';
+    return 'end';
+  }
+
+  function isEndKmLabelText(txt) {
+    return Boolean(matchEndKmLabelQualifier(txt));
   }
 
   function isTimeOrDateLabelText(txt) {
@@ -5342,16 +5559,16 @@
     return false;
   }
 
-  function isTicketVerifiedClosed(targetInfo, hashBeforeConfirm) {
-    if (findEndTripDialog()) return false;
+  function getTicketClosureEvidence(targetInfo, hashBeforeConfirm) {
+    if (findEndTripDialog()) return '';
 
     const meta = extractOpenTicketMeta();
     if (meta.isTicketPage) {
       // Never claim success if any arrival button (even disabled) is still visible
       const stillHasYes = collectYesArrivedCandidates(document, { includeDisabled: true }).length > 0;
-      if (stillHasYes) return false;
-      if (meta.isFinished) return true;
-      return !meta.isPending;
+      if (stillHasYes) return '';
+      if (meta.isFinished) return 'ticket_finished';
+      return !meta.isPending ? 'ticket_not_pending' : '';
     }
 
     const listState = detectRequestsListTicketState();
@@ -5360,25 +5577,37 @@
         targetInfo &&
         (targetInfo.ticketId || extractTicketIdFromUrl(targetInfo.ticketUrl) || extractRouteTokens(targetInfo.route).length > 0 || targetInfo.plate)
       );
-      if (findYesArrivedCandidate(targetInfo, { includeDisabled: true }).btn) return false;
-      if (!hasTargetCriteria && collectYesArrivedCandidates(document, { includeDisabled: true }).length > 0) return false;
+      if (findYesArrivedCandidate(targetInfo, { includeDisabled: true }).btn) return '';
+      if (!hasTargetCriteria && collectYesArrivedCandidates(document, { includeDisabled: true }).length > 0) return '';
       const card = findMatchingTicketCardOnList(targetInfo);
-      if (!card) return !listState.hasPending || hasTargetCriteria;
-      if (collectYesArrivedCandidates(card, { includeDisabled: true }).length > 0) return false;
+      if (!card) return (!listState.hasPending || hasTargetCriteria) ? 'list_card_gone' : '';
+      if (collectYesArrivedCandidates(card, { includeDisabled: true }).length > 0) return '';
       const cardTxt = String(card.innerText || card.textContent || '');
-      if (/בהמתנה|מחכה לחתימה|ממתינה לאישור/.test(cardTxt)) return false;
-      return /הסתיימה|הושלמה|נסגרה|סגור|סגורה|ק["״׳']?מ\s*(סופי|ב?סיום)/.test(cardTxt) || !cardTxt.includes('בנסיעה');
+      if (/בהמתנה|מחכה לחתימה|ממתינה לאישור/.test(cardTxt)) return '';
+      if (/הסתיימה|הושלמה|נסגרה|סגור|סגורה|ק["״׳']?מ\s*(סופי|ב?סיום)/.test(cardTxt)) return 'list_card_closed_text';
+      return !cardTxt.includes('בנסיעה') ? 'list_card_not_in_trip' : '';
     }
 
-    return Boolean(
+    return (
       hashBeforeConfirm &&
       location.hash !== hashBeforeConfirm &&
       collectYesArrivedCandidates(document, { includeDisabled: true }).length === 0
-    );
+    ) ? 'hash_changed' : '';
+  }
+
+  function isTicketVerifiedClosed(targetInfo, hashBeforeConfirm) {
+    return Boolean(getTicketClosureEvidence(targetInfo, hashBeforeConfirm));
   }
 
   async function executeQuickCloseOnPage(endOdo, targetUrl, opts) {
+    const qcLog = (code, fields) => {
+      try {
+        if (typeof logQuickClose === 'function') logQuickClose(code, fields);
+      } catch (_) {}
+    };
+
     if (quickCloseInProgress) {
+      qcLog('stop', { reason: 'in_progress' });
       showToast('⏳ סגירה מהירה כבר בתהליך...');
       return false;
     }
@@ -5397,6 +5626,7 @@
       const fallbackEnd = startOdo > 0 ? String(startOdo + Math.ceil(Math.max(0, gpsKm))) : '';
       const cleanEnd = String(endOdo || fallbackEnd || '').replace(/\D/g, '').slice(0, 6);
       if (!cleanEnd) {
+        qcLog('stop', { reason: 'no_km' });
         showToast('יש להזין ק"מ סופי');
         return false;
       }
@@ -5416,6 +5646,11 @@
       };
 
       let curView = getCurrentSmartBaseView();
+      const initMatchHint = effectiveTicketId
+        ? 'ticketId'
+        : (extractRouteTokens(effectiveRoute).length > 0 ? 'route' : (effectivePlate ? 'plate' : 'none'));
+      qcLog('start', { match: initMatchHint, view: curView, km_len: cleanEnd.length });
+
       const onWrongTicketDetail = Boolean(curView === 'ticket' && effectiveTicketId && meta.ticketId && meta.ticketId !== effectiveTicketId);
       if ((curView === 'other' || onWrongTicketDetail) && effectiveUrl && effectiveUrl.includes('#/')) {
         const hashPart = effectiveUrl.slice(effectiveUrl.indexOf('#/'));
@@ -5430,17 +5665,32 @@
         curView = getCurrentSmartBaseView();
       }
 
-      let yesBtn = await waitForCondition(() => findYesArrivedCandidate(targetInfo).btn, searchTimeoutMs, 150);
+      let foundCand = null;
+      let yesBtn = await waitForCondition(() => {
+        const c = findYesArrivedCandidate(targetInfo);
+        if (c && c.btn) { foundCand = c; return c.btn; }
+        return null;
+      }, searchTimeoutMs, 150);
 
       if (!yesBtn) {
         const navigated = await navigateToOtherQuickCloseView(curView, targetInfo);
+        qcLog('switch_view', { from: curView, to: getCurrentSmartBaseView(), ok: navigated ? 'yes' : 'no' });
         if (navigated) {
-          yesBtn = await waitForCondition(() => findYesArrivedCandidate(targetInfo).btn, searchTimeoutMs, 150);
+          yesBtn = await waitForCondition(() => {
+            const c = findYesArrivedCandidate(targetInfo);
+            if (c && c.btn) { foundCand = c; return c.btn; }
+            return null;
+          }, searchTimeoutMs, 150);
         }
       }
 
       if (!yesBtn) {
         const diag = findYesArrivedCandidate(targetInfo);
+        const stopReason = diag.reason === 'ambiguous'
+          ? '2+_candidates'
+          : (diag.reason === 'wrong_ticket' ? 'wrong_ticket' : 'no_card');
+        qcLog('arrival_btn', { found: 'no', match: 'none', candidates: diag.candidatesCount });
+        qcLog('stop', { reason: stopReason });
         if (diag.reason === 'ambiguous') {
           showToast('נמצאו כמה כרטיסים פעילים עם "כן, הגעתי" ולא ניתן לזהות את הכרטיס הפעיל — פתח את הכרטיס הנכון ונסה שוב');
         } else if (diag.reason === 'wrong_ticket') {
@@ -5451,19 +5701,36 @@
         return false;
       }
 
+      qcLog('arrival_btn', {
+        found: 'yes',
+        match: (foundCand && foundCand.matchMethod) || 'none',
+        candidates: (foundCand && foundCand.candidatesCount) || 1
+      });
+
       try { yesBtn.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch (_) {}
       await delay(150);
 
       const usedFiberClick = Boolean(getReactOnClick(yesBtn));
+      qcLog('click_arrival', { method: usedFiberClick ? 'fiber' : 'robustClick' });
+      const dlgStart1 = Date.now();
       safeReactClick(yesBtn);
 
       let endDialog = await waitForCondition(findEndTripDialog, dialogTimeoutMs, 140);
-      if (!endDialog && usedFiberClick && yesBtn.isConnected && !isButtonDisabled(yesBtn)) {
+      if (endDialog) {
+        qcLog('dialog', { appeared: 'yes', ms: Date.now() - dlgStart1 });
+      } else if (usedFiberClick && yesBtn.isConnected && !isButtonDisabled(yesBtn)) {
+        qcLog('dialog', { appeared: 'no', ms: Date.now() - dlgStart1, retry: 'robustClick' });
+        qcLog('click_arrival', { method: 'robustClick', retry: '1' });
+        const dlgStart2 = Date.now();
         robustClick(yesBtn);
         endDialog = await waitForCondition(findEndTripDialog, dialogTimeoutMs, 140);
+        qcLog('dialog', { appeared: endDialog ? 'yes' : 'no', ms: Date.now() - dlgStart2 });
+      } else {
+        qcLog('dialog', { appeared: 'no', ms: Date.now() - dlgStart1 });
       }
 
       if (!endDialog) {
+        qcLog('stop', { reason: 'timeout' });
         showToast('כפתור "כן, הגעתי" נמצא ונלחץ, אך חלון "הנסיעה הסתיימה?" לא נפתח');
         return false;
       }
@@ -5474,9 +5741,17 @@
       }, 1500, 120);
 
       if (!endInput) {
+        qcLog('end_km_field', { found: 'no', qualifier: 'none', km_len: cleanEnd.length });
+        qcLog('stop', { reason: 'no_end_km_field' });
         showToast('חלון "הנסיעה הסתיימה?" נפתח, אך שדה "ק"מ סיום" לא נמצא');
         return false;
       }
+
+      const dlgForQual = findEndTripDialog() || endDialog;
+      const matchedQual = collectInputLabelTexts(endInput, dlgForQual)
+        .map(t => matchEndKmLabelQualifier(t))
+        .find(Boolean) || 'none';
+      qcLog('end_km_field', { found: 'yes', qualifier: matchedQual, km_len: cleanEnd.length });
 
       setNativeInputValue(endInput, cleanEnd);
       await delay(120);
@@ -5498,6 +5773,7 @@
       const dlgNow = findEndTripDialog() || endDialog;
       const confirmCloseBtn = findExactFinishTripButton(dlgNow);
       if (!confirmCloseBtn) {
+        qcLog('stop', { reason: 'no_submit_btn' });
         showToast('לא נמצא כפתור "סיום נסיעה" בחלון הסגירה');
         return false;
       }
@@ -5511,8 +5787,10 @@
         if (!becameEnabled) {
           const valErr = extractDialogValidationError(findEndTripDialog() || dlgNow);
           if (valErr) {
+            qcLog('stop', { reason: 'validation', msg: typeof maskDigitsForLog === 'function' ? maskDigitsForLog(valErr) : '' });
             showToast(`לא ניתן לסיים נסיעה: ${maskIdRunsInText(valErr)}`);
           } else {
+            qcLog('stop', { reason: 'submit_disabled' });
             showToast('כפתור "סיום נסיעה" נותר מושבת — בדוק את ק"מ הסיום בחלון');
           }
           return false;
@@ -5521,13 +5799,15 @@
 
       const hashBeforeConfirm = location.hash;
       const usedConfirmFiberClick = Boolean(getReactOnClick(confirmCloseBtn));
+      qcLog('submit_click', { method: usedConfirmFiberClick ? 'fiber' : 'robustClick' });
       safeReactClick(confirmCloseBtn);
 
       const waitForClosure = async (timeoutMs) => {
         const start = Date.now();
         while (Date.now() - start < timeoutMs) {
-          if (isTicketVerifiedClosed(targetInfo, hashBeforeConfirm)) {
-            return { ok: true };
+          const evidence = getTicketClosureEvidence(targetInfo, hashBeforeConfirm);
+          if (evidence) {
+            return { ok: true, evidence };
           }
           const openDlg = findEndTripDialog();
           if (openDlg && Date.now() - start >= 450) {
@@ -5543,6 +5823,7 @@
 
       let closureResult = await waitForClosure(closeVerifyTimeoutMs);
       if (!closureResult && usedConfirmFiberClick && confirmCloseBtn.isConnected && !isButtonDisabled(confirmCloseBtn) && findEndTripDialog()) {
+        qcLog('submit_click', { method: 'robustClick', retry: '1' });
         robustClick(confirmCloseBtn);
         closureResult = await waitForClosure(closeVerifyTimeoutMs);
       }
@@ -5551,20 +5832,30 @@
         const openDlg = findEndTripDialog();
         const errText = (closureResult && closureResult.error) || (openDlg ? extractDialogValidationError(openDlg) : '');
         if (errText) {
+          const maskedMsg = typeof maskDigitsForLog === 'function' ? maskDigitsForLog(errText) : '';
+          qcLog('closed', { ok: 'no', reason: 'validation', msg: maskedMsg });
+          qcLog('stop', { reason: 'validation', msg: maskedMsg });
           showToast(`לא ניתן לסיים נסיעה: ${maskIdRunsInText(errText)}`);
         } else if (openDlg) {
           const btnStill = findExactFinishTripButton(openDlg);
           if (btnStill && isButtonDisabled(btnStill)) {
+            qcLog('closed', { ok: 'no', reason: 'submit_disabled' });
+            qcLog('stop', { reason: 'submit_disabled' });
             showToast('כפתור "סיום נסיעה" נותר מושבת — הסגירה לא הושלמה');
           } else {
+            qcLog('closed', { ok: 'no', reason: 'dialog_still_open' });
+            qcLog('stop', { reason: 'timeout' });
             showToast('חלון הסגירה לא נסגר לאחר לחיצה על "סיום נסיעה" — בדוק ידנית');
           }
         } else {
+          qcLog('closed', { ok: 'no', reason: 'not_verified_closed' });
+          qcLog('stop', { reason: 'timeout' });
           showToast('חלון הסגירה נסגר, אך הכרטיס עדיין לא מופיע כסגור — בדוק ידנית');
         }
         return false;
       }
 
+      qcLog('closed', { ok: 'yes', evidence: closureResult.evidence || 'verified' });
       const plate = effectivePlate || extractOpenTicketMeta().plate;
       if (plate) {
         if (!appData.lastOdometers) appData.lastOdometers = {};
@@ -7156,6 +7447,14 @@
         🩺 העתק דוח אבחון שדות (לתמיכה)
       </button>
 
+      <button id="btn-copy-qc-log" type="button" class="sm-btn" style="width:100%;">
+        📋 העתק לוג סגירה מהירה
+      </button>
+
+      <button id="btn-copy-people-log" type="button" class="sm-btn" style="width:100%;">
+        📋 העתק לוג שמירת צוות
+      </button>
+
       <button id="btn-toggle-adv" type="button" class="sm-btn" style="width:100%;">
         🔧 ${extState.showAdvanced ? 'הסתר כיול שדות מתקדם' : 'כיול שדות מתקדם (אם שדה לא מתמלא)'}
       </button>
@@ -7347,6 +7646,18 @@
       const report = maskIdsInDiagText(JSON.stringify({ v: SCRIPT_VERSION, url: maskIdsInDiagText(location.href), step: detectCurrentPageStep(), els }, null, 2));
       await copyToClipboard(report, 'העתק דוח אבחון:');
       showToast('דוח אבחון הדף הועתק ללוח ✓');
+    });
+
+    shadow.getElementById('btn-copy-qc-log').addEventListener('click', async () => {
+      const txt = formatDiagLogForCopy(QUICK_CLOSE_LOG_KEY);
+      await copyToClipboard(txt || '(לוג סגירה מהירה ריק)', 'העתק לוג סגירה מהירה:');
+      showToast('לוג סגירה מהירה הועתק ללוח ✓');
+    });
+
+    shadow.getElementById('btn-copy-people-log').addEventListener('click', async () => {
+      const txt = formatDiagLogForCopy(PEOPLE_SAVE_LOG_KEY);
+      await copyToClipboard(txt || '(לוג שמירת צוות ריק)', 'העתק לוג שמירת צוות:');
+      showToast('לוג שמירת צוות הועתק ללוח ✓');
     });
 
     shadow.getElementById('chk-sandbox-mode').addEventListener('change', e => {

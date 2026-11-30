@@ -1200,7 +1200,258 @@ async function runTests() {
     console.log('PASS: Test 7 - Quick Close review fixes (A1-A9)');
   }
 
-  console.log('\nAll 7 Step 2 / Quick Close tests passed.');
+  // -------------------------------------------------------------------------
+  // Test 8: Diagnostic logs (Quick Close & People Auto-Save) - recording,
+  //         privacy masking (last 3 digits, no names, no raw km), 150 cap,
+  //         never-throw on storage error, and Tools tab copy buttons
+  // -------------------------------------------------------------------------
+  {
+    const src = fs.readFileSync(USERSCRIPT_PATH, 'utf8');
+    const extractSlice = (startMarker, endMarker) => {
+      const s = src.indexOf(startMarker);
+      const e = src.indexOf(endMarker, s);
+      assert(s !== -1 && e !== -1, `Could not locate Diag Log slice: ${startMarker} .. ${endMarker}`);
+      return src.slice(s, e);
+    };
+
+    const normSlice = extractSlice('  function normHeb(', '  function resolveStationName(');
+    const maskAndLogSlice = extractSlice('  function maskIdNumber(', '  function normalizeTeamRole(');
+    const peopleUpsertSlice = extractSlice('  function normalizeTeamRole(', '  function matchesRoleCardHeading(');
+    const arrivalSlice = extractSlice('  function isYesArrivedText(', '  function findFirstPendingTicketCard(');
+    const openMetaSlice = extractSlice('  function extractOpenTicketMeta(', '  function scanFiberForPhone(');
+    const quickCloseSlice = extractSlice('  function findEndTripDialog(', '  function openQuickCloseModal(');
+
+    const createDiagHarness = (liveTrip = { active: false }) => {
+      const store = new Map();
+      let throwOnSet = false;
+      const localStorage = {
+        getItem: k => (store.has(k) ? store.get(k) : null),
+        setItem: (k, v) => {
+          if (throwOnSet) throw new Error('QuotaExceededError');
+          store.set(k, String(v));
+        },
+        removeItem: k => store.delete(k)
+      };
+
+      const rootDoc = new MockElement('BODY');
+      const document = {
+        body: rootDoc,
+        documentElement: rootDoc,
+        querySelectorAll: sel => rootDoc.querySelectorAll(sel),
+        querySelector: sel => rootDoc.querySelector(sel),
+        getElementById: id => rootDoc.querySelector(`#${id}`)
+      };
+      const toasts = [];
+      const appData = { myId: '111222333', people: [], lastOdometers: {} };
+      const extState = { quickOrigin: '', quickDest: '', selectedVehiclePlate: '', quickOdometer: '' };
+      const location = { hash: '#/home/requests', href: 'https://smartbase.digital.idf.il/#/home/requests' };
+
+      const sandbox = {
+        console, Date, Math, Number, String, Boolean, Array, Object, Set, Map, RegExp, Promise, JSON,
+        setTimeout, clearTimeout,
+        localStorage, document, location, appData, extState, quickCloseInProgress: false,
+        QUICK_CLOSE_LOG_KEY: 'sb_qf_quick_close_log',
+        PEOPLE_SAVE_LOG_KEY: 'sb_qf_people_save_log',
+        DIAG_LOG_MAX_ENTRIES: 150,
+        Event: class Event { constructor(t, o) { this.type = t; this.bubbles = Boolean(o && o.bubbles); } },
+        FocusEvent: class FocusEvent { constructor(t, o) { this.type = t; this.bubbles = Boolean(o && o.bubbles); } },
+        window: {
+          getComputedStyle: el => ({
+            display: (el && el.style && el.style.display) || 'block',
+            visibility: (el && el.style && el.style.visibility) || 'visible',
+            opacity: (el && el.style && el.style.opacity !== '') ? el.style.opacity : '1',
+            pointerEvents: 'auto',
+            color: 'rgb(0,0,0)'
+          })
+        },
+        escapeRegExp: s => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
+        isVisible: el => Boolean(el && el.nodeType === 1 && el.style.display !== 'none'),
+        isDisplayedInDom: el => Boolean(el && el.nodeType === 1 && el.style.display !== 'none'),
+        hasVisibleText: phrase => (rootDoc.textContent || '').includes(phrase),
+        isButtonDisabled: el => Boolean(el && (el.disabled || el.getAttribute('aria-disabled') === 'true')),
+        getReactFiber: el => el && el.__fiber || null,
+        getReactProps: el => el && el.__reactProps || null,
+        getReactOnClick: el => (el && el.__reactProps && typeof el.__reactProps.onClick === 'function') ? el.__reactProps.onClick : null,
+        safeReactClick: el => {
+          const fn = el && el.__reactProps && el.__reactProps.onClick;
+          if (typeof fn === 'function') fn({ target: el, currentTarget: el, preventDefault() {}, stopPropagation() {} });
+          else el.dispatchEvent({ type: 'click' });
+        },
+        robustClick: el => el.dispatchEvent({ type: 'click' }),
+        setNativeInputValue: (el, val) => {
+          el.value = String(val);
+          el.dispatchEvent({ type: 'input' });
+          el.dispatchEvent({ type: 'change' });
+          return true;
+        },
+        delay: ms => new Promise(r => setTimeout(r, Math.min(ms, 20))),
+        waitForCondition: (pred, timeoutMs = 500, intervalMs = 20) => new Promise(resolve => {
+          const start = Date.now();
+          const tick = () => {
+            const r = pred();
+            if (r) { resolve(r); return; }
+            if (Date.now() - start >= Math.min(timeoutMs, 180)) { resolve(null); return; }
+            setTimeout(tick, Math.min(intervalMs, 20));
+          };
+          tick();
+        }),
+        extractTicketIdFromUrl: url => {
+          const m = String(url || '').match(/#\/(?:task|ticket|mission|workcard)\/(\d{3,12})/i);
+          return m ? m[1] : '';
+        },
+        getLiveTripState: () => liveTrip,
+        stopLiveTripTracking: () => {},
+        setSignWatchState: () => {},
+        saveData: () => {},
+        showToast: m => toasts.push(String(m))
+      };
+
+      vm.runInNewContext(
+        `
+        ${normSlice}
+        ${maskAndLogSlice}
+        ${peopleUpsertSlice}
+        ${arrivalSlice}
+        ${openMetaSlice}
+        ${quickCloseSlice}
+        this.exports = {
+          readDiagLog,
+          formatDiagLogForCopy,
+          logQuickClose,
+          logPeopleSave,
+          upsertSavedPersonFullName,
+          executeQuickCloseOnPage
+        };
+        `,
+        sandbox
+      );
+      return {
+        api: sandbox.exports,
+        rootDoc,
+        location,
+        toasts,
+        localStorage,
+        setThrowOnSet: v => { throwOnSet = v; }
+      };
+    };
+
+    // 1. LOG 1: Quick-close log records every step on success & masks digits on validation error
+    {
+      const h = createDiagHarness({ active: true, ticketId: '445566', startOdo: 10000, gpsKm: 5 });
+      h.location.hash = '#/task/445566';
+      const ticketDiv = new MockElement('DIV', {}, 'צוות משימה מס\' נסיעה 445566');
+      const yesBtn = new MockElement('BUTTON', {}, 'כן, הגעתי');
+      yesBtn.isConnected = true;
+      yesBtn.__reactProps = { onClick: () => {} }; // forces robustClick retry
+      yesBtn.addEventListener('click', () => {
+        const dlg = new MockElement('DIV', { role: 'dialog' });
+        dlg.appendChild(new MockElement('H2', {}, 'הנסיעה הסתיימה?'));
+        dlg.appendChild(new MockElement('INPUT', { type: 'text', 'aria-label': 'ק"מ בסיום נסיעה' }));
+        const confirmBtn = new MockElement('BUTTON', {}, 'סיום נסיעה');
+        confirmBtn.isConnected = true;
+        confirmBtn.addEventListener('click', () => {
+          dlg.style.display = 'none';
+          yesBtn.style.display = 'none';
+        });
+        dlg.appendChild(confirmBtn);
+        h.rootDoc.appendChild(dlg);
+      });
+      ticketDiv.appendChild(yesBtn);
+      h.rootDoc.appendChild(ticketDiv);
+
+      const ok = await h.api.executeQuickCloseOnPage('12345', '', { searchTimeoutMs: 120, dialogTimeoutMs: 60, closeVerifyTimeoutMs: 80 });
+      assert.strictEqual(ok, true);
+
+      const qcText = h.api.formatDiagLogForCopy('sb_qf_quick_close_log');
+      assert(qcText.includes(' start ') && qcText.includes('match=ticketId'), 'LOG1: records start + matchMethod');
+      assert(qcText.includes(' arrival_btn ') && qcText.includes('found=yes'), 'LOG1: records arrival_btn found=yes');
+      assert(qcText.includes(' click_arrival ') && qcText.includes('method=fiber') && qcText.includes('method=robustClick'), 'LOG1: records fiber + robustClick');
+      assert(qcText.includes(' dialog ') && qcText.includes('appeared=yes') && /ms=\d+/.test(qcText), 'LOG1: records dialog appeared + ms');
+      assert(qcText.includes(' end_km_field ') && qcText.includes('found=yes') && qcText.includes('qualifier=end_trip') && qcText.includes('km_len=5'), 'LOG1: records end_km_field + qualifier + km_len');
+      assert(!qcText.includes('12345'), 'LOG1: never logs raw km value');
+      assert(qcText.includes(' submit_click '), 'LOG1: records submit_click');
+      assert(qcText.includes(' closed ') && qcText.includes('ok=yes') && qcText.includes('evidence='), 'LOG1: records closure evidence');
+
+      // Validation error toast with digits masked
+      const hErr = createDiagHarness({ active: true, ticketId: '445567', startOdo: 10000, gpsKm: 5 });
+      hErr.location.hash = '#/task/445567';
+      const tDiv = new MockElement('DIV', {}, 'צוות משימה מס\' נסיעה 445567');
+      const yBtn = new MockElement('BUTTON', {}, 'כן, הגעתי');
+      yBtn.isConnected = true;
+      yBtn.addEventListener('click', () => {
+        const dlg = new MockElement('DIV', { role: 'dialog' });
+        dlg.appendChild(new MockElement('H2', {}, 'הנסיעה הסתיימה?'));
+        dlg.appendChild(new MockElement('INPUT', { type: 'text', 'aria-label': 'ק"מ סופי' }));
+        const cBtn = new MockElement('BUTTON', { 'aria-disabled': 'true' }, 'סיום נסיעה');
+        cBtn.disabled = true;
+        dlg.appendChild(cBtn);
+        dlg.appendChild(new MockElement('DIV', { role: 'alert' }, 'שגיאה לנהג 201234567 ק"מ 98765'));
+        hErr.rootDoc.appendChild(dlg);
+      });
+      tDiv.appendChild(yBtn);
+      hErr.rootDoc.appendChild(tDiv);
+      await hErr.api.executeQuickCloseOnPage('12345', '', { searchTimeoutMs: 120, dialogTimeoutMs: 60, closeVerifyTimeoutMs: 80 });
+      const errLog = hErr.api.formatDiagLogForCopy('sb_qf_quick_close_log');
+      assert(errLog.includes('qualifier=final'), 'LOG1: records final qualifier');
+      assert(errLog.includes('stop reason=validation'), 'LOG1: records validation stop reason');
+      assert(!errLog.includes('201234567') && !errLog.includes('98765'), 'LOG1: masks all digits in validation text');
+      assert(errLog.includes('#########'), 'LOG1: masked digits appear in validation log');
+
+      // Ring buffer cap at 150 + never throws on storage failure
+      for (let i = 0; i < 165; i++) {
+        h.api.logQuickClose('step', { seq: String(i) });
+      }
+      const qcEntries = h.api.readDiagLog('sb_qf_quick_close_log');
+      assert.strictEqual(qcEntries.length, 150, 'LOG1: ring buffer capped at 150 entries');
+      assert(qcEntries[qcEntries.length - 1].includes('seq=164'), 'LOG1: keeps newest entries');
+      h.setThrowOnSet(true);
+      assert.doesNotThrow(() => h.api.logQuickClose('step', { seq: '999' }), 'LOG1: never throws when storage fails');
+    }
+
+    // 2. LOG 2: People auto-save log records SAVED/SKIPPED/REJECTED, masks IDs, never logs names, caps at 150
+    {
+      const h = createDiagHarness();
+      h.api.upsertSavedPersonFullName('201234567', 'ישראל ישראלי', 'נהג');
+      h.api.upsertSavedPersonFullName('201234567', 'ישראל ישראלי', 'נהג'); // already exists
+      h.api.upsertSavedPersonFullName('309876543', 'שגיאה', 'מפקד משימה'); // invalid name
+      h.api.upsertSavedPersonFullName('12345', 'דוד כהן', 'מפקד משלח'); // no ID
+      h.api.upsertSavedPersonFullName('309876544', 'משה לוי', 'לא_מוכר'); // role unknown
+      h.api.logPeopleSave({ role: 'driver', id: '205556667', nameLen: 0, outcome: 'SKIPPED', reason: 'lookup_pending' });
+      h.api.logPeopleSave({ role: 'mission_commander', id: '205556668', nameLen: 0, outcome: 'REJECTED', reason: 'lookup_timeout' });
+      h.api.logPeopleSave({ role: 'dispatcher', id: '205556669', nameLen: 0, outcome: 'REJECTED', reason: 'id_mismatch' });
+
+      const pText = h.api.formatDiagLogForCopy('sb_qf_people_save_log');
+      assert(pText.includes('role=driver') && pText.includes('id=******567') && pText.includes('name_found=yes name_len=12') && pText.includes('outcome=SAVED'), 'LOG2: records SAVED with masked ID and name length');
+      assert(pText.includes('outcome=SKIPPED reason=already_exists'), 'LOG2: records SKIPPED already_exists');
+      assert(pText.includes('role=mission_commander') && pText.includes('outcome=REJECTED reason=name_invalid'), 'LOG2: records REJECTED name_invalid');
+      assert(pText.includes('role=dispatcher') && pText.includes('outcome=REJECTED reason=no_id'), 'LOG2: records REJECTED no_id');
+      assert(pText.includes('role=unknown') && pText.includes('outcome=REJECTED reason=role_unknown'), 'LOG2: records REJECTED role_unknown');
+      assert(pText.includes('reason=lookup_pending') && pText.includes('reason=lookup_timeout') && pText.includes('reason=id_mismatch'), 'LOG2: records pending/timeout/id_mismatch');
+
+      // Privacy assertions: no full IDs and no names anywhere
+      for (const forbidden of ['201234567', '309876543', '309876544', '205556667', '205556668', '205556669', 'ישראל', 'ישראלי', 'דוד', 'כהן', 'משה', 'לוי']) {
+        assert(!pText.includes(forbidden), `LOG2: must NEVER contain sensitive value "${forbidden}"`);
+      }
+
+      // Ring buffer cap at 150 + never throws on storage failure
+      for (let i = 0; i < 170; i++) {
+        h.api.logPeopleSave({ role: 'driver', id: `200000${String(100 + i).slice(-3)}`, nameLen: 8, outcome: 'SAVED', reason: `cap_${i}` });
+      }
+      const pEntries = h.api.readDiagLog('sb_qf_people_save_log');
+      assert.strictEqual(pEntries.length, 150, 'LOG2: ring buffer capped at 150 entries');
+      assert(pEntries[pEntries.length - 1].includes('reason=cap_169'), 'LOG2: keeps newest entries');
+      h.setThrowOnSet(true);
+      assert.doesNotThrow(() => h.api.logPeopleSave({ role: 'driver', id: '201234567', nameLen: 5, outcome: 'SAVED', reason: 'safe' }), 'LOG2: never throws when storage fails');
+    }
+
+    // 3. Tools tab UI buttons exist next to existing diag buttons & copy plain text
+    assert(src.includes('id="btn-copy-qc-log"') && src.includes('העתק לוג סגירה מהירה'), 'UI: Tools tab has copy quick-close log button');
+    assert(src.includes('id="btn-copy-people-log"') && src.includes('העתק לוג שמירת צוות'), 'UI: Tools tab has copy people-save log button');
+
+    console.log('PASS: Test 8 - Diagnostic logs (Quick Close & People Auto-Save, masking, 150 cap, UI buttons)');
+  }
+
+  console.log('\nAll 8 Step 2 / Quick Close / Diagnostic Log tests passed.');
 }
 
 runTests().catch(err => {
