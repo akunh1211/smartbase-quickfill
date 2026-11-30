@@ -4154,14 +4154,18 @@
     if (!hasVisibleText('שמרנו את המשימה שלך')) return false;
     window.__SB_QF_FINAL_OPEN_TS__ = Date.now();
     apTrace('final:savedDialog');
-    const dlg = Array.from(document.querySelectorAll('[role="dialog"], .MuiDialog-root, .MuiModal-root'))
-      .find(el => !el.closest('#sb-qf-host') && isVisible(el) && (el.textContent || '').includes('שמרנו את המשימה שלך')) || document.body;
-    const btns = Array.from(dlg.querySelectorAll('button, [role="button"]')).filter(b => !b.closest('#sb-qf-host') && !b.disabled && isVisible(b));
-    const btn = btns[btns.length - 1] || null;
-    if (!btn) { apTrace('final:noButton'); return false; }
-    robustClick(btn);
-    apTrace('final:pressed');
-    await waitForCondition(() => !hasVisibleText('שמרנו את המשימה שלך') || location.hash.includes('/home/requests'), 5000, 150);
+    const listShown = () => !hasVisibleText('שמרנו את המשימה שלך') || location.hash.includes('/home/requests');
+    for (let attempt = 1; attempt <= 6 && !listShown(); attempt++) {
+      const dlg = Array.from(document.querySelectorAll('[role="dialog"], .MuiDialog-root, .MuiModal-root'))
+        .find(el => !el.closest('#sb-qf-host') && isVisible(el) && (el.textContent || '').includes('שמרנו את המשימה שלך')) || document.body;
+      const btns = Array.from(dlg.querySelectorAll('button, [role="button"]')).filter(b => !b.closest('#sb-qf-host') && !b.disabled && isVisible(b));
+      const btn = btns[btns.length - 1] || null;
+      if (!btn) { apTrace('final:noButton'); await delay(400); continue; }
+      try { btn.scrollIntoView({ block: 'center' }); } catch (_) {}
+      robustClick(btn);
+      apTrace('final:pressed#' + attempt);
+      await waitForCondition(listShown, 3500, 150);
+    }
     await waitForCondition(() => findFirstPendingTicketCard(), 6000, 200);
     const card = findFirstPendingTicketCard();
     if (!card) { apTrace('final:noCard'); return true; }

@@ -6,6 +6,6 @@ assert(/pointer-events:\s*none/.test(hud), 'HUD never intercepts taps meant for 
 assert(/top:\s*150px/.test(hud) && /bottom:\s*auto/.test(hud), 'HUD sits at the top, not over the bottom confirm button');
 assert(/\.ticket-hud button[^{]*\{\s*pointer-events:\s*auto/.test(src), 'HUD buttons stay tappable');
 const fn = src.slice(src.indexOf('async function finishSavedDialogAndOpenFirstTicket'), src.indexOf('async function openSignDialogOnStep3'));
-assert(fn.includes("שמרנו את המשימה שלך") && fn.includes('findFirstPendingTicketCard') && fn.includes('__SB_QF_FINAL_OPEN_TS__'), 'final press + open first ticket, once');
+assert(fn.includes("שמרנו את המשימה שלך") && fn.includes('findFirstPendingTicketCard') && fn.includes('attempt <= 6') && fn.includes('__SB_QF_FINAL_OPEN_TS__'), 'final press + open first ticket, once');
 assert(src.includes("await finishSavedDialogAndOpenFirstTicket()"), 'autopilot calls it after step 3');
 console.log('PASS: HUD placement and final press / open first ticket wiring');
