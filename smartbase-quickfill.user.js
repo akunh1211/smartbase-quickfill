@@ -8129,11 +8129,11 @@
 
       <div class="card">
         <span class="lbl" style="margin:0;">מסלולים קבועים</span>
-        <input id="new-route-name" class="input" type="text" placeholder="שם מסלול (אופציונלי — נוצר אוטומטית)" />
+        <input id="new-route-name" class="input" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="שם מסלול (אופציונלי — נוצר אוטומטית)" />
         <div class="grid-3">
-          <input id="new-route-origin" class="input" type="text" placeholder="מוצא" />
-          <input id="new-route-stop" class="input" type="text" placeholder="עצירה" />
-          <input id="new-route-dest" class="input" type="text" placeholder="יעד" />
+          <input id="new-route-origin" class="input" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="מוצא" />
+          <input id="new-route-stop" class="input" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="עצירה" />
+          <input id="new-route-dest" class="input" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="יעד" />
         </div>
         <button id="btn-add-route" type="button" class="dark-btn">+ הוסף מסלול</button>
         ${appData.routes.map((r, idx) => `
@@ -8306,7 +8306,7 @@
       const exIdx = appData.people.findIndex(p => p && String(p.id || '').replace(/\D/g, '') === id);
       if (exIdx !== -1) { const pv = appData.people[exIdx]; const up = Object.assign({}, pv, { id, name }); delete up.needsName; appData.people[exIdx] = up; }
       else appData.people.push({ name, id, role: 'צוות' });
-      extState.dispPersonId = id;
+      if (exIdx === -1 && !extState.dispPersonId) extState.dispPersonId = id;
       saveData();
       showToast('איש הצוות נשמר ✓');
       render();
