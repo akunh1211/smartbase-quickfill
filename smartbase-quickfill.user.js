@@ -8065,7 +8065,7 @@
       <div class="card">
         <label class="lbl" style="margin:0;">תעודת הזהות הקבועה שלי</label>
         <div class="row">
-          <input id="mgmt-my-id" class="input" type="text" inputmode="numeric" maxlength="9" value="${escapeHtml(appData.myId)}" placeholder="9 ספרות" />
+          <input id="mgmt-my-id" class="input" type="text" inputmode="numeric" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" maxlength="9" value="${escapeHtml(appData.myId)}" placeholder="9 ספרות" />
           <button id="mgmt-save-my-id" type="button" class="sm-btn primary">שמור</button>
         </div>
       </div>
@@ -8105,8 +8105,8 @@
       <div class="card">
         <span class="lbl" style="margin:0;">רכבים שמורים</span>
         <div class="grid-2">
-          <input id="new-veh-name" class="input" type="text" placeholder="כינוי (היילקס)" />
-          <input id="new-veh-plate" class="input" type="text" placeholder="מס' צ' / רישוי" />
+          <input id="new-veh-name" class="input" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="כינוי (היילקס)" />
+          <input id="new-veh-plate" class="input" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="מס' צ' / רישוי" />
         </div>
         <button id="btn-add-veh" type="button" class="dark-btn">+ הוסף רכב</button>
         ${appData.vehicles.map((v, idx) => `
@@ -8123,15 +8123,16 @@
       <div class="card">
         <span class="lbl" style="margin:0;">אנשי צוות / משלחים (ללא טלפון)</span>
         <div class="grid-2">
-          <input id="new-person-name" class="input" type="text" placeholder="שם (דני משלח)" />
-          <input id="new-person-id" class="input" type="text" inputmode="numeric" maxlength="9" placeholder="תעודת זהות" />
+          <input id="new-person-name" class="input" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="שם (דני משלח)" />
+          <input id="new-person-id" class="input" type="text" inputmode="numeric" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" maxlength="9" placeholder="תעודת זהות" />
         </div>
         <button id="btn-add-person" type="button" class="dark-btn">+ הוסף אדם</button>
         ${appData.people.map((p, idx) => {
           const roleBadge = p.role && !String(p.name || '').includes(`(${p.role})`) ? ` (${p.role})` : '';
           return `
           <div class="list-row">
-            <span class="truncate">${escapeHtml(p.name)}${escapeHtml(roleBadge)} — ${escapeHtml(p.id)}</span>
+            <span style="display:flex;flex-direction:column;gap:2px;min-width:0;flex:1;"><span class="truncate">${escapeHtml(p.name)}${escapeHtml(roleBadge)}</span><span style="font-size:12px;opacity:.8;direction:ltr;text-align:right;">${escapeHtml(p.id)}</span></span>
+            ${isPlaceholderPersonName(p) ? `<button type="button" class="del-btn" style="color:#34d399;" data-name-person="${idx}">הוסף שם</button>` : ''}
             <button type="button" class="del-btn" data-del-person="${idx}">מחק</button>
           </div>
         `;
@@ -8315,6 +8316,24 @@
       saveData();
       render();
     }));
+
+    shadow.querySelectorAll('[data-name-person]').forEach(b => b.addEventListener('click', () => {
+      const p = appData.people[Number(b.getAttribute('data-name-person'))];
+      if (!p) return;
+      const idEl = shadow.getElementById('new-person-id'); const nmEl = shadow.getElementById('new-person-name');
+      if (idEl) idEl.value = String(p.id || '').replace(/\D/g, '').slice(0, 9);
+      if (nmEl) { nmEl.value = ''; try { nmEl.scrollIntoView({ block: 'center' }); nmEl.focus(); } catch (_) {} }
+    }));
+    (function () {
+      const idEl = shadow.getElementById('new-person-id'); const nmEl = shadow.getElementById('new-person-name');
+      if (!idEl || !nmEl) return;
+      idEl.addEventListener('input', () => {
+        const id = idEl.value.replace(/\D/g, '').slice(0, 9);
+        if (id.length !== 9 || nmEl.value.trim()) return;
+        const p = (appData.people || []).find(x => x && String(x.id || '').replace(/\D/g, '') === id);
+        if (p && !isPlaceholderPersonName(p)) nmEl.value = String(p.name || '').replace(/\s*\([^)]*\)\s*$/, '');
+      });
+    })();
 
     shadow.querySelectorAll('[data-del-person]').forEach(b => b.addEventListener('click', () => {
       const idx = Number(b.getAttribute('data-del-person'));
@@ -8536,7 +8555,8 @@
       url.includes('login') ||
       url.includes('auth') ||
       (txt.includes('מספר תעודת הזהות שלי') && txt.includes('התחברות') && !txt.includes('מילוי כרטיס עבודה'));
-    dock.style.display = isLoginScreen ? 'none' : 'block';
+    const wantDisp = isLoginScreen ? 'none' : 'block';
+    if (dock.style.display !== wantDisp) dock.style.display = wantDisp;
     try { clampBubble(); } catch (_) {}
     learnNamesFromSmartBaseState();
     scrapeOpenTicketNamesAndOdometer();
