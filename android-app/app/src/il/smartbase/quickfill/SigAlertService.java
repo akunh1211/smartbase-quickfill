@@ -85,7 +85,7 @@ public class SigAlertService extends Service {
         return diag;
     }
 
-    private static final long WINDOW_MS = 10L * 60L * 1000L;
+    private static final long WINDOW_MS = 15L * 60L * 1000L;
 
     /** True while the 10-minute window after the last app use is open, or while a trip is running. */
     public static boolean isActiveNow(Context ctx) {
@@ -226,7 +226,7 @@ public class SigAlertService extends Service {
         Notification.Builder b = builder(CHANNEL_FG)
                 .setSmallIcon(android.R.drawable.ic_popup_reminder)
                 .setContentTitle("🔔 מעקב חתימות ממתינות פעיל")
-                .setContentText("בודק כל כ-10 שניות • נעצר 10 דקות אחרי סגירת האפליקציה (או בסוף הנסיעה)")
+                .setContentText("בודק כל כ-10 שניות • נעצר 15 דקות אחרי סגירת האפליקציה (או בסוף הנסיעה)")
                 .setOngoing(true)
                 .setContentIntent(openPi("", 4511))
                 .addAction(android.R.drawable.ic_menu_close_clear_cancel, "כבה", offPi());
