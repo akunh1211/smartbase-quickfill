@@ -1041,7 +1041,10 @@ public class TripForegroundService extends Service implements LocationListener {
     public void onDestroy() {
         // the service is gone (also when stopped via stopService): the trip can no longer be active
         active = false;
+        signWatchActive = false;
         isForegroundStarted = false;
+        cancelNotification(NOTIF_ID_IDLE_ALERT);
+        cancelNotification(NOTIF_ID_ONGOING);
         if (handler != null) {
             handler.removeCallbacks(tickRunnable);
             handler.removeCallbacks(signPollRunnable);

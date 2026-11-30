@@ -594,7 +594,11 @@
           if (rawId !== undefined && (fn || ln)) {
             let id = String(rawId).replace(/\D/g, '');
             if (id.length === 7 || id.length === 8) id = id.padStart(9, '0');
-            if (id.length === 9) map[id] = (fn + ' ' + ln).replace(/\s+/g, ' ').trim();
+            if (id.length === 9) {
+              const full = (fn + ' ' + ln).replace(/\s+/g, ' ').trim();
+              // newest-first response: keep an existing multi-word name, do not downgrade it to a single word
+              if (full && (!map[id] || (map[id].indexOf(' ') === -1 && full.indexOf(' ') !== -1))) map[id] = full;
+            }
           }
           for (const k of Object.keys(o)) { const v = o[k]; if (v && typeof v === 'object') walk(v, depth + 1); }
         };
@@ -2141,7 +2145,8 @@
       if (mNames && typeof mNames === 'object') {
         for (const p of (appData.people || [])) {
           if (!p || !p.id || !isPlaceholderPersonName(p)) continue;
-          const pid = String(p.id).replace(/\D/g, '');
+          let pid = String(p.id).replace(/\D/g, '');
+          if (pid.length === 7 || pid.length === 8) pid = pid.padStart(9, '0');
           if (mNames[pid]) record(pid, mNames[pid], p.role || 'צוות', 'missions_list');
         }
       }
