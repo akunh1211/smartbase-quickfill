@@ -399,7 +399,10 @@ function createHarness(initialStorageObj = null) {
     render: null
   };
 
+  const recBlock = (() => { const a = src.indexOf('// SESSION-RECORDER-BEGIN'); const b = src.indexOf('// SESSION-RECORDER-END'); return src.slice(a, b); })();
   const script = `
+    var SCRIPT_VERSION = 'test';
+    ${recBlock}
     ${configAndStorageSlice}
     ${helpersSlice}
     ${normHebSlice}

@@ -21,6 +21,126 @@
 
   const SCRIPT_VERSION = '3.6.1';
 
+  // SESSION-RECORDER-BEGIN
+  // In-memory ring buffer of what happened in this session, for support. Never persisted.
+  // Privacy: no names, no phones, IDs/long digit runs masked to the last 3 digits; only element ids, step names and masked messages.
+  const SESSION_REC_MAX_EVENTS = 400;
+  const SESSION_REC_MAX_CHARS = 48000;
+  const sessionRec = [];
+  const sessionRecT0 = Date.now();
+  function sessSanitize(v, maxLen) {
+    let s = String(v === undefined || v === null ? '' : v);
+    s = s.replace(/(?:\+|00)?972[\s-]?\d[\d\s-]{7,10}\d/g, '<phone>');
+    s = s.replace(/\b0\d{1,2}[\s-]?\d{3}[\s-]?\d{4}\b/g, '<phone>');
+    s = s.replace(/\d{4,}/g, m => '*'.repeat(m.length - 3) + m.slice(-3));
+    s = s.replace(/\s+/g, ' ').trim();
+    return s.slice(0, maxLen || 120);
+  }
+  function sessRec(type, detail) {
+    try {
+      // Toast texts may carry names after a colon: keep only the part before it.
+      if (type === 'toast') detail = String(detail === undefined || detail === null ? '' : detail).split(':')[0];
+      sessionRec.push({ t: Date.now() - sessionRecT0, k: sessSanitize(type, 24), d: sessSanitize(detail, 140) });
+      while (sessionRec.length > SESSION_REC_MAX_EVENTS) sessionRec.shift();
+    } catch (_) {}
+  }
+  function sessElDesc(el) {
+    try {
+      if (!el || !el.getAttribute) return '?';
+      const id = el.id || (el.closest && el.closest('[id]') && el.closest('[id]').id) || '';
+      const idx = el.getAttribute('data-ac-idx');
+      const step = el.getAttribute('data-step');
+      return sessSanitize((id || el.tagName || '?') + (idx !== null && idx !== undefined ? '#idx' + idx : '') + (step ? ' step' + step : ''), 60);
+    } catch (_) { return '?'; }
+  }
+  function buildSessionReport(extra) {
+    const lines = [];
+    let head = {};
+    try { head = Object.assign({ v: SCRIPT_VERSION, events: sessionRec.length }, extra || {}); } catch (_) {}
+    lines.push('SmartBase session report ' + sessSanitize(JSON.stringify(head), 400));
+    for (let i = 0; i < sessionRec.length; i++) {
+      const e = sessionRec[i];
+      lines.push(String(e.t) + 'ms ' + e.k + ' ' + e.d);
+    }
+    let out = lines.join('\n');
+    if (out.length > SESSION_REC_MAX_CHARS) out = lines[0] + '\n...\n' + out.slice(out.length - SESSION_REC_MAX_CHARS);
+    return out;
+  }
+
+  function sessPageElDesc(el) {
+    try {
+      if (!el || !el.tagName) return '?';
+      const tag = String(el.tagName).toLowerCase();
+      const g = n => (el.getAttribute ? (el.getAttribute(n) || '') : '');
+      const type = g('type');
+      const bits = [tag + (type ? '[' + type + ']' : '')];
+      const id = el.id || g('name');
+      if (id) bits.push('#' + id);
+      const lab = g('aria-label') || g('placeholder') || g('data-testid');
+      if (lab) bits.push('"' + lab + '"');
+      else if ((tag === 'button' || tag === 'a') && el.textContent) bits.push('"' + String(el.textContent).trim().slice(0, 24) + '"');
+      return sessSanitize(bits.join(' '), 90);
+    } catch (_) { return '?'; }
+  }
+  function sessInstallHooks(doc, win, shadowRoot) {
+    try {
+      const lastInput = new Map();
+      // Quick-fill overlay (inside the shadow root): element ids only.
+      if (shadowRoot && shadowRoot.addEventListener) {
+        ['pointerdown', 'pointerup', 'click', 'focusin', 'focusout'].forEach(type => {
+          shadowRoot.addEventListener(type, e => { sessRec('qf_' + type, sessElDesc(e && e.target)); }, true);
+        });
+      }
+      // Regular SmartBase page (outside the overlay): element kind/name only, never values.
+      if (doc && doc.addEventListener) {
+        const outside = e => { try { return !(e && e.target && e.target.closest && e.target.closest('#sb-qf-host')); } catch (_) { return true; } };
+        ['click', 'focusin', 'focusout'].forEach(type => {
+          doc.addEventListener(type, e => { if (outside(e)) sessRec('pg_' + type, sessPageElDesc(e && e.target)); }, true);
+        });
+        ['input', 'change'].forEach(type => {
+          doc.addEventListener(type, e => {
+            if (!outside(e)) return;
+            const el = e && e.target; const now = Date.now();
+            if (lastInput.get(el) && now - lastInput.get(el) < 1500 && type === 'input') return;
+            lastInput.set(el, now);
+            let len = 0; try { len = String((el && el.value) || '').length; } catch (_) {}
+            sessRec('pg_' + type, sessPageElDesc(el) + ' len=' + len);
+          }, true);
+        });
+        // Visible page toasts / alerts: only a length and keyword flags, never the text (it may hold names).
+        try {
+          const MO = (win && win.MutationObserver) || (typeof MutationObserver !== 'undefined' ? MutationObserver : null);
+          if (MO && doc.body) {
+            new MO(muts => {
+              muts.forEach(m => (m.addedNodes || []).forEach(n => {
+                try {
+                  if (!n || n.nodeType !== 1 || (n.closest && n.closest('#sb-qf-host'))) return;
+                  const role = (n.getAttribute && n.getAttribute('role')) || '';
+                  const cls = String(n.className || '');
+                  if (!/alert|status/i.test(role) && !/toast|snack|notif|alert/i.test(cls)) return;
+                  const txt = String(n.textContent || '').trim();
+                  if (!txt) return;
+                  const flags = [/שגיאה|נכשל|לא ניתן|error|fail/i.test(txt) ? 'error' : '', /נשמר|הצלח|success|saved/i.test(txt) ? 'ok' : ''].filter(Boolean).join(',');
+                  sessRec('pg_toast', 'len=' + txt.length + (flags ? ' ' + flags : ''));
+                } catch (_) {}
+              }));
+            }).observe(doc.body, { childList: true, subtree: true });
+          }
+        } catch (_) {}
+      }
+      if (win && win.addEventListener) {
+        const loc = () => { try { return sessSanitize(String(win.location.pathname || '') + String(win.location.hash || ''), 100); } catch (_) { return ''; } };
+        ['hashchange', 'popstate'].forEach(t => win.addEventListener(t, () => sessRec('pg_' + t, loc())));
+        win.addEventListener('error', e => { sessRec('js_error', (e && e.message) || 'error'); });
+        win.addEventListener('unhandledrejection', () => { sessRec('js_rejection', ''); });
+        const vv = win.visualViewport;
+        if (vv && typeof vv.addEventListener === 'function') vv.addEventListener('resize', () => { sessRec('viewport', Math.round(vv.height)); });
+        sessRec('start', 'page=' + loc());
+      }
+    } catch (_) {}
+  }
+  // SESSION-RECORDER-END
+
   // Hide legacy built-in demo FAB if running on smartbase.html / simulator.html
   function hideLegacyDemoFab() {
     const demoFab = document.getElementById('ext-fab');
@@ -992,6 +1112,7 @@
   }
 
   function apTrace(msg) {
+    sessRec('trace', msg);
     try {
       if (!Array.isArray(window.__SB_QF_AUTOPILOT_TRACE__)) window.__SB_QF_AUTOPILOT_TRACE__ = [];
       window.__SB_QF_AUTOPILOT_TRACE__.push(msg);
@@ -3389,6 +3510,7 @@
   let toastTimer = null;
   function showToast(msg) {
     if (!msg) return;
+    sessRec('toast', String(msg).split(':')[0]);
     toastEl.textContent = msg;
     toastEl.classList.add('show');
     clearTimeout(toastTimer);
@@ -3423,6 +3545,7 @@
   }
 
   function render() {
+    sessRec('render', 'tab=' + extState.tab + ' step=' + extState.step);
     applyTheme();
     shadow.getElementById('tab-fill').classList.toggle('active', extState.tab === 'fill');
     shadow.getElementById('tab-trip').classList.toggle('active', extState.tab === 'trip');
@@ -6462,6 +6585,7 @@
       if (!chosen) return;
       lastPickTs = now;
       acSwallowClicksUntil = now + 450;
+      sessRec('ac_pick', (inputEl.id || '?') + ' idx=' + idx);
       inputEl.value = chosen.displayValue !== undefined ? chosen.displayValue : chosen.value;
       if (sticky) { stickyDisplay = inputEl.value; stickyTyped = false; stickyBrowseAll = false; }
       hasCommittedValue = Boolean(clearOnTap && inputEl.value && inputEl.value.trim().length > 0);
@@ -6614,7 +6738,11 @@
 
   // After a dropdown pick, ignore stray clicks on navigation buttons for a short moment (ghost clicks).
   let acSwallowClicksUntil = 0;
-  const acClickSwallowed = () => Date.now() < acSwallowClicksUntil;
+  const acClickSwallowed = () => {
+    const sw = Date.now() < acSwallowClicksUntil;
+    if (sw) sessRec('ghost_click_swallowed', '');
+    return sw;
+  };
 
   function renderStep1() {
     const sortedPurposes = getSortedTripPurposes();
@@ -7611,6 +7739,10 @@
         📋 העתק לוג שמירת צוות
       </button>
 
+      <button id="btn-copy-session-report" type="button" class="sm-btn" style="width:100%;">
+        העתק דוח הפעלה
+      </button>
+
       <button id="btn-toggle-adv" type="button" class="sm-btn" style="width:100%;">
         🔧 ${extState.showAdvanced ? 'הסתר כיול שדות מתקדם' : 'כיול שדות מתקדם (אם שדה לא מתמלא)'}
       </button>
@@ -7816,6 +7948,14 @@
       showToast('לוג שמירת צוות הועתק ללוח ✓');
     });
 
+    shadow.getElementById('btn-copy-session-report').addEventListener('click', async () => {
+      let vp = '';
+      try { const vv = window.visualViewport; vp = (vv ? Math.round(vv.width) + 'x' + Math.round(vv.height) : window.innerWidth + 'x' + window.innerHeight); } catch (_) {}
+      const txt = buildSessionReport({ step: extState.step, tab: extState.tab, viewport: vp, otaVersion: String(window.__SMARTBASE_QUICKFILL_VERSION__ || SCRIPT_VERSION) });
+      await copyToClipboard(txt, 'העתק דוח הפעלה:');
+      showToast('דוח הפעלה הועתק ללוח ✓');
+    });
+
     shadow.getElementById('chk-sandbox-mode').addEventListener('change', e => {
       setSandboxMode(e.target.checked);
       showToast(e.target.checked ? '🛡️ מצב בדיקה בטוח הופעל — 0 הודעות לקצין הרכב' : 'מצב בדיקה כובה');
@@ -7987,4 +8127,6 @@
       render();
     });
   });
+
+  sessInstallHooks(document, window, shadow);
 })();
