@@ -9,3 +9,13 @@ const fn = src.slice(src.indexOf('async function finishSavedDialogAndOpenFirstTi
 assert(fn.includes("שמרנו את המשימה שלך") && fn.includes('findFirstPendingTicketCard') && fn.includes('attempt <= 6') && fn.includes('__SB_QF_FINAL_OPEN_TS__'), 'final press + open first ticket, once');
 assert(src.includes("await finishSavedDialogAndOpenFirstTicket()"), 'autopilot calls it after step 3');
 console.log('PASS: HUD placement and final press / open first ticket wiring');
+// Co-sign: ticket opened by another crew member -> only sign, never touch km
+{
+  const body = src.slice(src.indexOf('async function cosignPendingTicket'), src.indexOf('async function openSignDialogOnStep3'));
+  assert(body.includes('findCosignButton') && body.includes('finishSignatureAndSave({ forceSave: true })') && body.includes('attempt') === false);
+  assert(!/setCurrKilometrage|findField\('odometer'\)|quickOdometer|setNativeInputValue/.test(body), 'cosign never changes km');
+  assert(src.includes("id=\"hud-cosign\"") && src.includes("querySelector('#hud-cosign')"), 'HUD offers the sign button');
+  const fn = src.slice(src.indexOf('function findCosignButton'), src.indexOf('let cosignInProgress'));
+  assert(fn.includes('^חתימה$') && fn.includes("closest('[role=\"dialog\"]"), 'only the exact page button, never a dialog button');
+  console.log('PASS: co-sign flow wiring (no km change)');
+}

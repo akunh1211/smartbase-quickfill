@@ -4182,6 +4182,52 @@
     return true;
   }
 
+  // Ticket opened by another crew member: I only have to sign. The km is already entered by them and is never touched here.
+  function findCosignButton() {
+    const btns = Array.from(document.querySelectorAll('button, [role="button"]'))
+      .filter(b => !b.closest('#sb-qf-host') && !b.closest('[role="dialog"], .MuiDialog-root, .MuiModal-root') && !b.disabled && isVisible(b));
+    const cands = btns.filter(b => /^חתימה$/.test(String(b.textContent || '').replace(/\s+/g, ' ').trim()));
+    cands.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
+    return cands[0] || null;
+  }
+  let cosignInProgress = false;
+  async function cosignPendingTicket() {
+    if (cosignInProgress) return false;
+    cosignInProgress = true;
+    try {
+      const signOpen = () => document.body && (document.body.innerText.includes('חתימה דיגיטלית') ||
+        Array.from(document.querySelectorAll('.MuiDialog-root canvas, [role="dialog"] canvas')).some(c => !c.closest('#sb-qf-host') && c.getBoundingClientRect().width > 20));
+      apTrace('cosign:start');
+      for (let att = 1; att <= 3 && !signOpen(); att++) {
+        const btn = await waitForCondition(findCosignButton, att === 1 ? 2500 : 1000, 150);
+        if (!btn) break;
+        try { btn.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch (_) {}
+        await delay(150);
+        apTrace('cosign:press#' + att);
+        if (att === 1) safeReactClick(btn); else robustClick(btn);
+        await waitForCondition(signOpen, 3000, 150);
+      }
+      if (!signOpen()) {
+        // an acknowledge / continue gate may sit in front of the signing window (same as my own ticket)
+        const st = await openSignDialogOnStep3();
+        if (!st && !signOpen()) {
+          apTrace('cosign:noDialog');
+          showToast('לא נמצא כפתור "חתימה" או שחלון החתימה לא נפתח');
+          return false;
+        }
+      }
+      apTrace('cosign:dialogOpen');
+      const ok = await finishSignatureAndSave({ forceSave: true });
+      apTrace('cosign:done=' + String(ok));
+      return ok;
+    } catch (e) {
+      apTrace('cosign:error');
+      return false;
+    } finally {
+      cosignInProgress = false;
+    }
+  }
+
   async function openSignDialogOnStep3() {
     window.__SB_QF_STEP3_TRACE__ = [];
     const trace = (msg) => { window.__SB_QF_STEP3_TRACE__.push(msg); };
@@ -4560,7 +4606,8 @@
            btns.find(b => b.textContent.includes('שמירה')) || null;
   }
 
-  async function finishSignatureAndSave() {
+  async function finishSignatureAndSave(opts) {
+    const forceSave = Boolean(opts && opts.forceSave);
     const strokes = Array.isArray(appData.signature) ? appData.signature : [];
     if (strokes.length === 0) {
       showToast('✓ מולא! חתום עם האצבע ושמור (לחתימה אוטומטית — שמור חתימה ב"ניהול רשימות")');
@@ -4599,10 +4646,10 @@
       return true;
     }
 
-    if (appData.autoSaveSign) {
+    if (appData.autoSaveSign || forceSave) {
       safeReactClick(saveBtn);
       showToast('✓ הכרטיס נחתם ונשמר — נסיעה טובה!');
-      if (appData.autoOpenTicketAfterSave !== false) {
+      if (!forceSave && appData.autoOpenTicketAfterSave !== false) {
         postSubmitOpenPendingTicket().catch(() => {});
       }
       return true;
@@ -6318,6 +6365,7 @@
           ${!watch.active && isPendingNow ? `<button id="hud-start-watch" type="button" class="hud-btn primary">${watchBtnLabel}</button>` : ''}
           ${!trip.active && hasYes ? `<button id="hud-start-trip" type="button" class="hud-btn emerald">🚗 התחל מעקב GPS</button>` : ''}
           ${!trip.active && hasYes ? `<button id="hud-quick-close-direct" type="button" class="hud-btn">🏁 סגירה מהירה</button>` : ''}
+          ${findCosignButton() ? `<button id="hud-cosign" type="button" class="hud-btn primary">✍️ חתום עכשיו (בלי לשנות ק"מ)</button>` : ''}
         </div>
       `;
     }
@@ -6333,6 +6381,8 @@
     if (qcBtn) qcBtn.addEventListener('click', () => openQuickCloseModal());
     const qcDirBtn = ticketHud.querySelector('#hud-quick-close-direct');
     if (qcDirBtn) qcDirBtn.addEventListener('click', () => openQuickCloseModal());
+    const cosignBtn = ticketHud.querySelector('#hud-cosign');
+    if (cosignBtn) cosignBtn.addEventListener('click', () => { cosignPendingTicket(); });
     const swBtn = ticketHud.querySelector('#hud-stop-watch');
     if (swBtn) swBtn.addEventListener('click', stopPendingSignWatcher);
     const stWatchBtn = ticketHud.querySelector('#hud-start-watch');
