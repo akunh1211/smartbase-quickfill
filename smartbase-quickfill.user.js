@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SmartBase מילוי מהיר לכרטיס עבודה
 // @namespace    https://smartbase-quickfill.local/
-// @version      3.6.1
+// @version      3.6.2
 // @description  מילוי מהיר של כרטיסי עבודה ב-SmartBase: חיפוש והשלמה אוטומטית, אישור וחתימה יציבים בשלב 3, מעקב חתימות ברקע גם במסך נעול, GPS וסגירה מהירה.
 // @author       SmartBase QuickFill
 // @downloadURL  https://raw.githubusercontent.com/akunh1211/smartbase-quickfill/fixes/smartbase-quickfill.user.js
@@ -19,7 +19,7 @@
 (function () {
   'use strict';
 
-  const SCRIPT_VERSION = '3.6.1';
+  const SCRIPT_VERSION = '3.6.2';
 
   // SESSION-RECORDER-BEGIN
   // In-memory ring buffer of what happened in this session, for support. Never persisted.
@@ -2114,11 +2114,10 @@
 
       // 4. Fallback: Open ticket crew section ("צוות משימה") paired with pendingNameLookup / legacy placeholders
       const curTicketForCrew = (typeof getCurrentPendingTicketContext === 'function') ? getCurrentPendingTicketContext() : '';
-      const blockCrew = !forceCrew && (
+      const blockCrew = Boolean(curTicketForCrew && pairingExcludedTickets[curTicketForCrew]) || (!forceCrew && (
         (typeof extState !== 'undefined' && extState.open) ||
-        (typeof isAutopilotRunning !== 'undefined' && isAutopilotRunning) ||
-        (curTicketForCrew && pairingExcludedTickets[curTicketForCrew])
-      );
+        (typeof isAutopilotRunning !== 'undefined' && isAutopilotRunning)
+      ));
       const crewByRole = blockCrew ? {} : extractOpenTicketCrewNamesByRole();
       const crewRoles = [
         { key: 'driver', role: 'נהג' },
@@ -4199,11 +4198,14 @@
     }
     await waitForCondition(() => findFirstPendingTicketCard(), 6000, 200);
     const card = findFirstPendingTicketCard();
+    if (appData.autoOpenTicketAfterSave === false) { apTrace('final:autoOpenOff'); return true; }
     if (!card) { apTrace('final:noCard'); return true; }
     robustClick(card);
     apTrace('final:openedFirstTicket');
     await waitForCondition(() => extractOpenTicketMeta().isTicketPage, 6000, 200);
     try { learnNamesFromSmartBaseState(true); } catch (_) {}
+    try { scrapeOpenTicketNamesAndOdometer(); } catch (_) {}
+    try { if (!getNativeSignWatchState().active) startPendingSignWatcher(); } catch (_) {}
     return true;
   }
 
@@ -4211,7 +4213,7 @@
   let lastCosignLoggedText = '';
   function findCosignButton() {
     const btns = Array.from(document.querySelectorAll('button, [role="button"], a'))
-      .filter(b => !b.closest('#sb-qf-host') && !b.closest('[role="dialog"], .MuiDialog-root, .MuiModal-root') && !b.disabled && isVisible(b));
+      .filter(b => !b.closest('#sb-qf-host') && !b.closest('[role="dialog"], .MuiDialog-root, .MuiModal-root') && !isButtonDisabled(b) && isVisible(b));
     const norm = b => String(b.textContent || '').replace(/\s+/g, ' ').trim();
     const byTop = (x, y) => x.getBoundingClientRect().top - y.getBoundingClientRect().top;
     const exact = btns.filter(b => /^חתימה$/.test(norm(b))).sort(byTop);
@@ -5449,6 +5451,7 @@
     if (window.AndroidTrip && typeof window.AndroidTrip.getTripState === 'function') {
       try {
         const parsed = JSON.parse(window.AndroidTrip.getTripState());
+        if (!parsed || !parsed.active) return { active: false };
         if (parsed && parsed.active && Number(parsed.startOdo || 0) > 0 && !(Number(parsed.estimatedOdo) > 0)) {
           parsed.estimatedOdo = Number(parsed.startOdo) + Math.ceil(Math.max(0, Number(parsed.gpsKm || 0)));
         }
@@ -5728,11 +5731,18 @@
   }
 
   // Entry point B: the ticket page itself has a 'סיום נסיעה' button (outside any dialog) that opens the end-km dialog.
-  function findPageFinishTripButton() {
+  function findPageFinishTripButton(targetInfo) {
     if (findEndTripDialog()) return null;
     const btns = Array.from(document.querySelectorAll('button, [role="button"]'))
-      .filter(b => !b.closest('#sb-qf-host') && !b.closest('[role="dialog"], .MuiDialog-root, .MuiModal-root') && !b.disabled && isVisible(b));
-    return btns.find(b => /^סיום\s+נסיעה$/.test(String(b.textContent || '').replace(/\s+/g, ' ').trim())) || null;
+      .filter(b => !b.closest('#sb-qf-host') && !b.closest('[role="dialog"], .MuiDialog-root, .MuiModal-root') && !isButtonDisabled(b) && isVisible(b));
+    const btn = btns.find(b => /^סיום\s+נסיעה$/.test(String(b.textContent || '').replace(/\s+/g, ' ').trim())) || null;
+    if (!btn || !targetInfo) return btn;
+    try {
+      const want = String(targetInfo.ticketId || '').replace(/\D/g, '');
+      const have = String(extractOpenTicketMeta().ticketId || '').replace(/\D/g, '');
+      if (want && have && want !== have) return null;
+    } catch (_) {}
+    return btn;
   }
 
   function extractDialogValidationError(dlg) {
@@ -5871,6 +5881,7 @@
       // Never claim success if any arrival button (even disabled) is still visible
       const stillHasYes = collectYesArrivedCandidates(document, { includeDisabled: true }).length > 0;
       if (stillHasYes) return '';
+      if (findPageFinishTripButton()) return '';
       if (meta.isFinished) return 'ticket_finished';
       return !meta.isPending ? 'ticket_not_pending' : '';
     }
@@ -5974,7 +5985,7 @@
       // Entry point B first when we are inside the ticket: press its own 'סיום נסיעה' button (retry), end-km dialog opens.
       if (curView === 'ticket' && !findYesArrivedCandidate(targetInfo).btn) {
         for (let att = 1; att <= 3 && !endDialog; att++) {
-          const fb = await waitForCondition(findPageFinishTripButton, att === 1 ? 2500 : 1000, 150);
+          const fb = await waitForCondition(() => findPageFinishTripButton(targetInfo), att === 1 ? 2500 : 1000, 150);
           if (!fb) break;
           try { fb.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch (_) {}
           await delay(120);
@@ -6092,7 +6103,7 @@
       await delay(150);
 
       const dlgNow = findEndTripDialog() || endDialog;
-      const confirmCloseBtn = findExactFinishTripButton(dlgNow);
+      let confirmCloseBtn = findExactFinishTripButton(dlgNow);
       if (!confirmCloseBtn) {
         qcLog('stop', { reason: 'no_submit_btn' });
         showToast('לא נמצא כפתור "סיום נסיעה" בחלון הסגירה');
@@ -6116,6 +6127,7 @@
           }
           return false;
         }
+        confirmCloseBtn = becameEnabled;
       }
 
       const hashBeforeConfirm = location.hash;
