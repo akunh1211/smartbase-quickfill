@@ -2032,6 +2032,14 @@
     return '';
   }
 
+  // IDs typed in step 2 for which SmartBase returned no name; the real name is read later from the ticket's crew section.
+  const crewIdHints = {};
+  function setCrewIdHint(roleKey, id) { try { crewIdHints[roleKey] = { id: String(id || '').replace(/\D/g, ''), ts: Date.now() }; } catch (_) {} }
+  function getCrewIdHint(roleKey) {
+    const h = crewIdHints[roleKey];
+    if (!h || !h.id || Date.now() - h.ts > 45 * 60 * 1000) return '';
+    return h.id;
+  }
   function learnNamesFromSmartBaseState() {
     const learned = [];
     let dirty = false;
@@ -2106,7 +2114,7 @@
       for (const cr of crewRoles) {
         const crewName = crewByRole[cr.role];
         if (!crewName) continue;
-        const pendingId = appData.pendingNameLookup && appData.pendingNameLookup[cr.key];
+        const pendingId = (appData.pendingNameLookup && appData.pendingNameLookup[cr.key]) || (typeof getCrewIdHint === 'function' ? getCrewIdHint(cr.key) : '');
         if (pendingId) {
           record(pendingId, crewName, cr.role, 'ticket_crew');
           continue;
@@ -3277,11 +3285,13 @@
       .ticket-hud {
         display: none;
         position: fixed;
-        bottom: 66px;
+        top: 150px;
+        bottom: auto;
         right: 10px;
         left: 10px;
         margin: 0 auto;
         max-width: 460px;
+        pointer-events: none; /* never block the page buttons under it (e.g. the final sign/confirm button) */
         z-index: 2147483645;
         background: rgba(11, 16, 29, 0.94);
         color: #f8fafc;
@@ -3294,6 +3304,7 @@
         gap: 7px;
       }
       .ticket-hud.show { display: flex; }
+      .ticket-hud button, .ticket-hud .hud-btn { pointer-events: auto; }
       .hud-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
       .hud-title { font-size: 12px; font-weight: 900; color: #f8fafc; }
       .hud-sub { font-size: 11px; font-weight: 700; color: #a5b4fc; }
@@ -3885,6 +3896,7 @@
       return { filled: true, resolved: true };
     }
     if (!landedWithRealName) {
+      if (typeof setCrewIdHint === 'function') setCrewIdHint(def.key, cleanId);
       clearPendingNameLookupForRole(def.key);
       try {
         if (typeof logPeopleSave === 'function') {
@@ -4135,6 +4147,31 @@
   }
 
   // Multi-strategy opener for Step 3 ("קראתי והבנתי" -> "חתימה דיגיטלית"), never unchecking an already-checked box
+  // After step 3 saved the mission ("שמרנו את המשימה שלך" dialog): press its final button, then open the first
+  // ticket in the Updates list. Runs once per page load per ticket; never presses anything else.
+  async function finishSavedDialogAndOpenFirstTicket() {
+    if (window.__SB_QF_FINAL_OPEN_TS__ && Date.now() - window.__SB_QF_FINAL_OPEN_TS__ < 60000) return false;
+    if (!hasVisibleText('שמרנו את המשימה שלך')) return false;
+    window.__SB_QF_FINAL_OPEN_TS__ = Date.now();
+    apTrace('final:savedDialog');
+    const dlg = Array.from(document.querySelectorAll('[role="dialog"], .MuiDialog-root, .MuiModal-root'))
+      .find(el => !el.closest('#sb-qf-host') && isVisible(el) && (el.textContent || '').includes('שמרנו את המשימה שלך')) || document.body;
+    const btns = Array.from(dlg.querySelectorAll('button, [role="button"]')).filter(b => !b.closest('#sb-qf-host') && !b.disabled && isVisible(b));
+    const btn = btns[btns.length - 1] || null;
+    if (!btn) { apTrace('final:noButton'); return false; }
+    robustClick(btn);
+    apTrace('final:pressed');
+    await waitForCondition(() => !hasVisibleText('שמרנו את המשימה שלך') || location.hash.includes('/home/requests'), 5000, 150);
+    await waitForCondition(() => findFirstPendingTicketCard(), 6000, 200);
+    const card = findFirstPendingTicketCard();
+    if (!card) { apTrace('final:noCard'); return true; }
+    robustClick(card);
+    apTrace('final:openedFirstTicket');
+    await waitForCondition(() => extractOpenTicketMeta().isTicketPage, 6000, 200);
+    try { learnNamesFromSmartBaseState(); } catch (_) {}
+    return true;
+  }
+
   async function openSignDialogOnStep3() {
     window.__SB_QF_STEP3_TRACE__ = [];
     const trace = (msg) => { window.__SB_QF_STEP3_TRACE__.push(msg); };
@@ -6480,6 +6517,7 @@
         showToast('⚡ מאשר שלב 3/3 ופותח חתימה...');
         await executeStep3OnPage();
         apTrace('doneStep3');
+        try { await finishSavedDialogAndOpenFirstTicket(); } catch (e) { apTrace('finalOpenErr:' + String((e && e.message) || e).slice(0, 40)); }
       }
     } catch (err) {
       apTrace('catch:' + String((err && err.message) || err).slice(0, 60));

@@ -837,7 +837,32 @@ async function runTests() {
     console.log('PASS: Test 12 - C7 hyphenated Hebrew names (אבי-חי) preserved in crew extraction');
   }
 
-  console.log('\nAll 12 Task 3 tests passed.');
+
+  // -------------------------------------------------------------------------
+  // Test 13: SmartBase returned no name for an ID at step 2; the name shown later in the ticket crew section is paired by role
+  // -------------------------------------------------------------------------
+  {
+    const h = createHarness();
+    const ui = buildStep2RoleCards(h.rootDoc);
+    const res = await h.api.fillAndVerifyOfficialRole(2, '288888888', 120);
+    assert.strictEqual(res.resolved, false);
+    assert.strictEqual(h.appData.people.some(p => p.id === '288888888'), false, 'nothing saved yet');
+    // The ticket page later shows the name next to the role: it is paired with the remembered ID and saved (ID + name + role only)
+    h.resetDoc();
+    const ticketWrap = new MockElement('DIV');
+    ticketWrap.appendChild(new MockElement('H2', {}, 'צוות משימה'));
+    const crewRow = new MockElement('DIV');
+    crewRow.appendChild(new MockElement('DIV', {}, 'אוריאל ששון'));
+    crewRow.appendChild(new MockElement('DIV', {}, 'מפקד משלח'));
+    crewRow.appendChild(new MockElement('A', { href: 'tel:0509998888' }, '📞'));
+    ticketWrap.appendChild(crewRow);
+    h.rootDoc.appendChild(ticketWrap);
+    h.api.learnNamesFromSmartBaseState();
+    assert.deepStrictEqual(plain(h.appData.people.find(p => p.id === '288888888')), { id: '288888888', name: 'אוריאל ששון', role: 'מפקד משלח' }, 'name from ticket crew section paired with the ID SmartBase could not resolve');
+    console.log('PASS: Test 13 - unknown ID leaves no placeholder (crew hint kept for ticket page)');
+  }
+
+  console.log('\nAll 13 Task 3 tests passed.');
 }
 
 runTests().catch(err => {
